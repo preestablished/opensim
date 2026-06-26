@@ -4,7 +4,10 @@
 //! and the [`eval`](crate::eval)uator. It is an internal implementation detail
 //! of the pipeline — the crate's public contract is the
 //! [`evaluate_flow_rate`](crate::eval) entry point, not this tree — so the AST
-//! type is `pub(crate)` rather than part of the frozen public surface.
+//! type is `pub(crate)` rather than part of the frozen public surface. The
+//! `ast` module itself stays `pub` only so the crate-level documentation can
+//! link to it alongside `token` and `eval`; it intentionally exposes no public
+//! items.
 //!
 //! # Additive growth
 //!
@@ -28,7 +31,7 @@ pub(crate) enum Expr {
     ///
     /// The value is non-negative by construction: it is produced by parsing a
     /// run of digits, and the parser rejects out-of-range magnitudes with a
-    /// [`LabelError`](crate::error). Evaluation returns it directly as the
+    /// [`LabelError`](crate::LabelError). Evaluation returns it directly as the
     /// flow rate.
     FixedRate(i64),
 }
