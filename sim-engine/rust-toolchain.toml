@@ -1,0 +1,8 @@
+# Select the toolchain channel for local builds and CI. M1 needs only stable;
+# no nightly features are used. Note: `stable` tracks the rolling stable release
+# rather than pinning an exact version, so builds use "some recent stable", not a
+# byte-for-byte identical compiler across machines. If exact reproducibility is
+# ever required, pin a concrete version here (e.g. channel = "1.94.0").
+# Matches sim-spec's rust-toolchain.toml; sim-expression pins no toolchain.
+[toolchain]
+channel = "stable"

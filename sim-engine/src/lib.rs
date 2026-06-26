@@ -1,0 +1,30 @@
+//! # sim-engine
+//!
+//! The deterministic headless simulation core for the node-based resource-economy
+//! platform. Milestone 1 makes the *tap and bucket* fixture pass: a discrete
+//! time loop running a synchronous two-phase (snapshot → commit) step model over
+//! a tiny node set (a `pool` and an automatic `source`) connected by integer-rate
+//! `resource` connections whose flow-rate labels are resolved by calling the
+//! [`sim_expression`] crate.
+//!
+//! The M1 step pipeline is: snapshot → eligibility → flow resolve + stage →
+//! commit → record → step-limit check. (The register/trigger/modifier phases are
+//! out of M1 scope.)
+//!
+//! This file declares every module up front so module *bodies* are filled in by
+//! their own milestone beads with minimal contention. `lib.rs` is the one
+//! intentional coordination point for the crate's public surface: following the
+//! sibling `sim-expression` convention, beads that introduce a public type
+//! curate it here via a `pub use` re-export (the engine bead, for example, adds
+//! the `run` re-export). The `sim-engine-adapter` binary is a separate crate and
+//! sees only what this crate re-exports as `pub`.
+
+pub mod engine;
+pub mod env;
+pub mod error;
+pub mod flow;
+pub mod model;
+pub mod nodes;
+pub mod result;
+pub mod rng;
+pub mod validate;
