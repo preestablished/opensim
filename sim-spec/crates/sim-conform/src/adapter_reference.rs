@@ -10,9 +10,10 @@
 //! The M1 slice it implements: step 0 records each pool's initial held count
 //! (sum of `resources`); for each executed step `t ≥ 1`, every automatic source
 //! fires and pushes its outgoing connection's integer flow-rate `r` into the
-//! target pool, and each pool's value becomes its previous value plus the net
-//! inbound this step (no capacity limit). The connection `label` is a JSON
-//! **string** (e.g. `"1"`) parsed to obtain `r`.
+//! target pool, and every automatic drain pulls from its source pool using the
+//! source pool's start-of-step snapshot. Integer drain labels pull
+//! `min(r, snapshot)`, and `"all"` pulls the full snapshot. The connection
+//! `label` is a JSON **string** (e.g. `"1"` or `"all"`).
 
 // Constructed by `conform` (sim-spec-kkq) for `--engine reference`; until then it
 // is only exercised by tests.
@@ -55,30 +56,56 @@ fn simulate(diagram: &Diagram, steps: u64) -> Result<AdapterOutput, AdapterError
         }
     }
 
-    // Pre-resolve each connection's (target, rate) once: a firing source emits
-    // `r` into its target every step, and M1 sources never deplete.
-    let mut inflows: Vec<(&str, i64)> = Vec::new();
+    // Pre-resolve supported M1 connections once. Validation owns endpoint
+    // rejection; the adapter focuses on the behavior it can execute.
+    let mut source_pushes: Vec<(&str, i64)> = Vec::new();
+    let mut drain_pulls: Vec<(&str, PullRate)> = Vec::new();
     for conn in &diagram.connections {
-        let origin_fires = diagram
-            .nodes
-            .iter()
-            .any(|n| n.id() == conn.origin_id && is_automatic_source(n));
-        if origin_fires {
-            inflows.push((conn.target_id.as_str(), parse_rate(&conn.label)?));
+        let origin = diagram.nodes.iter().find(|n| n.id() == conn.origin_id);
+        let target = diagram.nodes.iter().find(|n| n.id() == conn.target_id);
+
+        match (origin, target) {
+            (Some(origin), Some(Node::Pool(_))) if is_automatic_source(origin) => {
+                source_pushes.push((conn.target_id.as_str(), parse_integer_rate(&conn.label)?));
+            }
+            (Some(Node::Pool(_)), Some(target)) if is_automatic_drain(target) => {
+                drain_pulls.push((conn.origin_id.as_str(), parse_pull_rate(&conn.label)?));
+            }
+            _ => {}
         }
     }
 
     for _step in 0..steps {
-        // M1 sources have unlimited supply and do not read pool state, so each
-        // step's net inbound per pool is constant (the pre-resolved `inflows`).
-        // Applying it directly is equivalent to the §2 snapshot-then-commit step
-        // for this source->pool topology (no depletion, no capacity, no rate
-        // modifiers in M1).
-        for &(target, rate) in &inflows {
-            if let Some(v) = value.get_mut(target) {
-                *v = v.saturating_add(rate);
+        let snapshot = value.clone();
+        let mut inbound: BTreeMap<&str, i64> = BTreeMap::new();
+        let mut outbound: BTreeMap<&str, i64> = BTreeMap::new();
+
+        for &(target, rate) in &source_pushes {
+            if snapshot.contains_key(target) {
+                let total = inbound.entry(target).or_default();
+                *total = total.saturating_add(rate);
             }
         }
+
+        for &(origin, rate) in &drain_pulls {
+            if let Some(available) = snapshot.get(origin).copied() {
+                let pulled = match rate {
+                    PullRate::Fixed(rate) => rate.min(available),
+                    PullRate::All => available,
+                };
+                let total = outbound.entry(origin).or_default();
+                *total = total.saturating_add(pulled);
+            }
+        }
+
+        for (pool_id, current) in value.iter_mut() {
+            let start = snapshot.get(pool_id).copied().unwrap_or(0);
+            let next = start
+                .saturating_add(inbound.get(pool_id).copied().unwrap_or(0))
+                .saturating_sub(outbound.get(pool_id).copied().unwrap_or(0));
+            *current = next.max(0);
+        }
+
         for (id, arr) in series.iter_mut() {
             arr.push(*value.get(id.as_str()).unwrap_or(&0));
         }
@@ -97,11 +124,32 @@ fn is_automatic_source(node: &Node) -> bool {
     }
 }
 
-/// Parse a flow-rate label (a JSON string like `"1"`) into its non-negative
-/// integer rate. The adapter does not assume the diagram was validated, so a
-/// non-integer or negative label is rejected here rather than silently producing
-/// a wrong (e.g. decreasing) series.
-fn parse_rate(label: &str) -> Result<i64, AdapterError> {
+/// A drain pull label: either a fixed integer rate or the full start snapshot.
+#[derive(Clone, Copy)]
+enum PullRate {
+    Fixed(i64),
+    All,
+}
+
+/// A drain fires iff it is automatic. Schema-valid M1 drains are automatic, but
+/// a missing mode is treated as automatic for symmetry with sources.
+fn is_automatic_drain(node: &Node) -> bool {
+    match node {
+        Node::Drain(d) => matches!(d.activation_mode.as_deref(), None | Some("automatic")),
+        Node::Source(_) | Node::Pool(_) => false,
+    }
+}
+
+/// Parse a source flow-rate label into its non-negative integer rate. The
+/// adapter does not assume the diagram was validated, so non-integer labels
+/// (including `"all"` on source output) are protocol errors.
+fn parse_integer_rate(label: &str) -> Result<i64, AdapterError> {
+    if !is_canonical_integer_label(label) {
+        return Err(AdapterError::Protocol(format!(
+            "reference adapter: invalid flow-rate label '{label}'"
+        )));
+    }
+
     let rate: i64 = label.parse().map_err(|e| {
         AdapterError::Protocol(format!(
             "reference adapter: invalid flow-rate label '{label}': {e}"
@@ -113,6 +161,25 @@ fn parse_rate(label: &str) -> Result<i64, AdapterError> {
         )));
     }
     Ok(rate)
+}
+
+fn is_canonical_integer_label(label: &str) -> bool {
+    match label.as_bytes() {
+        b"0" => true,
+        [first, rest @ ..] if (b'1'..=b'9').contains(first) => {
+            rest.iter().all(|b| b.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+/// Parse a drain pull label. `"all"` is distinct from fixed integer flow rates.
+fn parse_pull_rate(label: &str) -> Result<PullRate, AdapterError> {
+    if label == "all" {
+        Ok(PullRate::All)
+    } else {
+        parse_integer_rate(label).map(PullRate::Fixed)
+    }
 }
 
 #[cfg(test)]
@@ -140,6 +207,34 @@ mod tests {
             ],
             "connections": [
                 { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": rate }
+            ]
+        })
+    }
+
+    fn bathtub(fill_rate: &str, initial: i64, drain_label: &str) -> serde_json::Value {
+        serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "src", "type": "source", "activationMode": "automatic" },
+                { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": initial } },
+                { "id": "drain", "type": "drain", "activationMode": "automatic" }
+            ],
+            "connections": [
+                { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": fill_rate },
+                { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": drain_label }
+            ]
+        })
+    }
+
+    fn draining_pool(initial: i64, drain_label: &str) -> serde_json::Value {
+        serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": initial } },
+                { "id": "drain", "type": "drain", "activationMode": "automatic" }
+            ],
+            "connections": [
+                { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": drain_label }
             ]
         })
     }
@@ -209,7 +304,16 @@ mod tests {
         let mut diagram = tap_and_bucket("1", 0, true);
         diagram["connections"][0]["label"] = serde_json::json!("-3");
         match ReferenceAdapter.run(&input(diagram, 5)) {
-            Err(AdapterError::Protocol(m)) => assert!(m.contains("negative")),
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn leading_zero_source_label_is_protocol_error() {
+        let diagram = tap_and_bucket("01", 0, true);
+        match ReferenceAdapter.run(&input(diagram, 1)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
             other => panic!("expected Protocol error, got {other:?}"),
         }
     }
@@ -262,5 +366,91 @@ mod tests {
         // +3 per step.
         let out = ReferenceAdapter.run(&input(diagram, 3)).unwrap();
         assert_eq!(out.series["pool"], vec![0, 3, 6, 9]);
+    }
+
+    #[test]
+    fn bathtub_fixed_drain_grows_by_net_source_minus_pull() {
+        let out = ReferenceAdapter
+            .run(&input(bathtub("2", 0, "1"), 5))
+            .unwrap();
+        assert_eq!(out.series["pool"], vec![0, 2, 3, 4, 5, 6]);
+        assert_eq!(out.series.len(), 1); // drains emit no series
+    }
+
+    #[test]
+    fn bathtub_all_drain_reaches_equilibrium() {
+        let out = ReferenceAdapter
+            .run(&input(bathtub("1", 0, "all"), 5))
+            .unwrap();
+        assert_eq!(out.series["pool"], vec![0, 1, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn fixed_drain_saturates_at_available_snapshot() {
+        let out = ReferenceAdapter
+            .run(&input(draining_pool(1, "5"), 3))
+            .unwrap();
+        assert_eq!(out.series["pool"], vec![1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn all_drain_empties_from_start_snapshot() {
+        let out = ReferenceAdapter
+            .run(&input(draining_pool(3, "all"), 2))
+            .unwrap();
+        assert_eq!(out.series["pool"], vec![3, 0, 0]);
+    }
+
+    #[test]
+    fn all_drain_does_not_pull_same_step_source_push() {
+        let out = ReferenceAdapter
+            .run(&input(bathtub("2", 3, "all"), 2))
+            .unwrap();
+        assert_eq!(out.series["pool"], vec![3, 2, 2]);
+    }
+
+    #[test]
+    fn source_output_all_label_is_protocol_error() {
+        let diagram = tap_and_bucket("all", 0, true);
+        match ReferenceAdapter.run(&input(diagram, 1)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_drain_label_is_protocol_error() {
+        let diagram = draining_pool(3, "not-a-number");
+        match ReferenceAdapter.run(&input(diagram, 1)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn negative_drain_label_is_protocol_error() {
+        let diagram = draining_pool(3, "-1");
+        match ReferenceAdapter.run(&input(diagram, 1)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn leading_zero_drain_label_is_protocol_error() {
+        let diagram = draining_pool(3, "01");
+        match ReferenceAdapter.run(&input(diagram, 1)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn signed_drain_label_is_protocol_error() {
+        let diagram = draining_pool(3, "+1");
+        match ReferenceAdapter.run(&input(diagram, 1)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
     }
 }
