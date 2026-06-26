@@ -131,6 +131,76 @@ fn result_serializes_to_the_contract_output() {
 }
 
 #[test]
+fn two_sources_into_one_pool_accumulate_net_inbound() {
+    // Two automatic sources feed one pool (rates 1 and 2): the pool gains the
+    // net inbound 3 each step.
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "s1", "type": "source", "activationMode": "automatic" },
+            { "id": "s2", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "c1", "kind": "resource", "originId": "s1", "targetId": "pool", "label": "1" },
+            { "id": "c2", "kind": "resource", "originId": "s2", "targetId": "pool", "label": "2" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let result = run(&diagram, params("quick", 0, 3)).unwrap();
+    assert_eq!(result.series()["pool"], vec![0, 3, 6, 9]);
+}
+
+#[test]
+fn two_charted_pools_grow_independently() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "s1", "type": "source", "activationMode": "automatic" },
+            { "id": "s2", "type": "source", "activationMode": "automatic" },
+            { "id": "a", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "b", "type": "pool", "showInChart": true, "resources": { "default": 10 } }
+          ],
+          "connections": [
+            { "id": "c1", "kind": "resource", "originId": "s1", "targetId": "a", "label": "1" },
+            { "id": "c2", "kind": "resource", "originId": "s2", "targetId": "b", "label": "5" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let result = run(&diagram, params("quick", 0, 2)).unwrap();
+    assert_eq!(result.series().len(), 2);
+    assert_eq!(result.series()["a"], vec![0, 1, 2]);
+    assert_eq!(result.series()["b"], vec![10, 15, 20]);
+}
+
+#[test]
+fn uncharted_pool_is_not_recorded() {
+    // A pool without showInChart still accumulates but is not in the series.
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let result = run(&diagram, params("quick", 0, 5)).unwrap();
+    assert!(
+        result.series().is_empty(),
+        "no charted nodes -> empty series"
+    );
+}
+
+#[test]
 fn run_params_deserialize_from_the_contract_run_block() {
     let params: RunParams =
         serde_json::from_str(r#"{ "mode": "quick", "seed": 0, "steps": 5 }"#).unwrap();

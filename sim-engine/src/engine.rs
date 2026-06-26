@@ -78,12 +78,19 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
         .collect();
     let mut rng = SeededRng::new(params.seed);
 
-    // The recorded set is exactly the showInChart nodes (M1: the pool).
+    // The recorded set is exactly the showInChart nodes (M1: the pool),
+    // deduplicated: a malformed diagram with duplicate node ids must not record a
+    // charted id more than once per step, which would violate the N+1
+    // series-length contract. (load() should ultimately reject duplicate ids —
+    // see the unique-node-id follow-up bead — but this keeps run() robust on its
+    // own.) Collecting through a BTreeSet also fixes the recorded order.
     let charted_ids: Vec<String> = diagram
         .nodes
         .iter()
         .filter(|n| n.show_in_chart())
         .map(|n| n.id().to_string())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
         .collect();
     let mut recorder = RunRecorder::new(charted_ids.iter().cloned());
 
@@ -116,8 +123,10 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             let rate = u64::try_from(rate).unwrap_or(0);
             let units = match node_states.get(conn.origin_id.as_str()) {
                 Some(NodeState::Source(s)) => s.emit(rate),
-                // Unreachable for a validated diagram (origin is a source).
-                _ => rate,
+                // A validated diagram always has a source origin; a non-source or
+                // missing origin (only reachable on unvalidated input) pushes
+                // nothing.
+                _ => 0,
             };
             if let Some(NodeState::Pool(p)) = node_states.get_mut(conn.target_id.as_str()) {
                 p.stage_inbound(units);
@@ -146,6 +155,69 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
 fn charted_value(states: &BTreeMap<String, NodeState>, id: &str) -> u64 {
     match states.get(id) {
         Some(NodeState::Pool(p)) => p.value(),
-        _ => 0,
+        _ => {
+            debug_assert!(
+                false,
+                "charted node {id:?} is not a pool; validated diagrams cannot reach this"
+            );
+            0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Node, PoolNode, Resources};
+
+    /// Regression for the duplicate-node-id case: even if a malformed diagram
+    /// carries two charted nodes sharing an id (which `load` does not yet
+    /// reject), `run` must record that id exactly once per step, so the series
+    /// length stays `steps + 1`. Built directly (not via `load`) so the test
+    /// stays valid once the unique-node-id validation bead makes `load` reject
+    /// duplicates.
+    #[test]
+    fn duplicate_charted_ids_do_not_inflate_series_length() {
+        let diagram = Diagram {
+            version: 1,
+            id: None,
+            name: None,
+            nodes: vec![
+                Node::Pool(PoolNode {
+                    id: "p".to_string(),
+                    label: None,
+                    show_in_chart: true,
+                    resources: Resources { default: 0 },
+                }),
+                Node::Pool(PoolNode {
+                    id: "p".to_string(),
+                    label: None,
+                    show_in_chart: true,
+                    resources: Resources { default: 5 },
+                }),
+            ],
+            connections: vec![],
+        };
+
+        let result = run(
+            &diagram,
+            RunParams {
+                mode: "quick".to_string(),
+                seed: 0,
+                steps: 3,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            result.series().len(),
+            1,
+            "the duplicate id collapses to one key"
+        );
+        assert_eq!(
+            result.series()["p"].len(),
+            4,
+            "series length must be steps+1, not a multiple of it"
+        );
     }
 }
