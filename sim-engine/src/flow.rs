@@ -24,7 +24,11 @@ use crate::error::EngineError;
 /// The returned `i64` is the rate the step loop emits per executed step. In M1
 /// it is always non-negative (the schema's `label` pattern admits only
 /// non-negative-integer syntax, and the fixed-integer form evaluates to `n >= 0`).
-/// `env` and `rng` are forwarded verbatim to sim-expression; M1 reads neither.
+/// The type is `i64` — not `u64` — to mirror sim-expression's frozen return type
+/// without a lossy/premature conversion; later register forms can legitimately
+/// evaluate to a value that is truncated toward zero, and the step loop performs
+/// any narrowing at the point of use. `env` and `rng` are forwarded verbatim to
+/// sim-expression; M1 reads neither.
 ///
 /// Returns [`EngineError::Flow`](crate::error::EngineError::Flow) if the label is
 /// not resolvable (the `?` converts the underlying `LabelError`).
@@ -87,9 +91,25 @@ mod tests {
     }
 
     #[test]
-    fn flow_error_displays_with_context() {
+    fn negative_syntax_label_is_a_flow_error_not_a_negative_rate() {
+        // sim-expression rejects a signed label as a parse error; it never
+        // returns a negative Ok, so no negative rate can reach the step loop.
+        let err = resolve("-3").unwrap_err();
+        assert!(matches!(err, EngineError::Flow(_)), "got: {err:?}");
+    }
+
+    #[test]
+    fn flow_error_displays_with_context_and_chains_to_label_error() {
+        use std::error::Error;
+
         let err = resolve("nonsense").unwrap_err();
         let msg = err.to_string();
+        // Engine-level context prefix...
         assert!(msg.contains("flow-rate resolution failed"), "got: {msg}");
+        // ...and the wrapped LabelError is reachable as the error source.
+        assert!(
+            err.source().is_some(),
+            "Flow should chain to its LabelError"
+        );
     }
 }

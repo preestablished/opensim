@@ -64,7 +64,15 @@ impl fmt::Display for EngineError {
     }
 }
 
-impl Error for EngineError {}
+impl Error for EngineError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            // Chain to the underlying label error so callers can walk the cause.
+            EngineError::Flow(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 impl From<serde_json::Error> for EngineError {
     fn from(e: serde_json::Error) -> Self {
