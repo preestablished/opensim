@@ -17,7 +17,20 @@ runner consumes:
   through an engine adapter and diffs the adapter's actual series against
   `expect.series`, exactly and key-set-strictly (`docs/contract-m1.md` §4).
 
-One fixture = one JSON object with exactly the five top-level keys below.
+One fixture = one JSON object with exactly the five top-level keys below. A
+fixture is a single UTF-8 `.json` file containing **exactly one** fixture object
+(not an array, not multiple concatenated objects).
+
+**Closed objects.** The fixture wrapper and its `run` and `expect` sub-objects
+are **closed**: an unknown key at any of these three levels is a `validate`
+violation. Serde models them with `#[serde(deny_unknown_fields)]`. This mirrors
+the diagram schema's `additionalProperties: false` (`schema/diagram.schema.json`)
+so the whole fixture is strict end-to-end and two runners cannot disagree on
+whether a stray key is allowed.
+
+**Integer widths.** `run.seed`, `run.steps`, and every `expect.series` value are
+non-negative integers that fit in an unsigned 64-bit integer (`u64`); a runner
+MAY model them as `u64`.
 
 ## Top-level shape
 
@@ -58,10 +71,21 @@ runner MAY reject unknown top-level keys; at minimum it does not interpret them.
 |-------|:--------:|------|---------|
 | `series` | yes | object `{ <nodeId>: number[] }` | The expected per-step value series, one entry per charted node. |
 
-## The `expect.series` rules (normative)
+## Fixture self-consistency rules (normative)
 
-These are the heart of the format; the runner's `validate` enforces them and
-`conform` diffs against them.
+The diagram JSON Schema validates only the `diagram` object. **Every rule in this
+section — the `run`-field constraints and the `expect.series` rules below — is
+enforced by the runner's `validate` command, not by the JSON Schema.** `conform`
+additionally diffs the adapter output against `expect.series`.
+
+`run` field rules `validate` enforces:
+
+0. **`run.mode == "quick"`** (the only mode in M1), **`run.seed` is an integer
+   `≥ 0`**, and **`run.steps` (`= N`) is an integer `≥ 0`**. `steps = 0` is legal
+   and means a run with no executed steps: each series is then a **single** entry
+   `[baseline]` (the `N + 1 = 1` step-0 value only).
+
+`expect.series` rules:
 
 1. **Key-set = the diagram's `showInChart` nodes, exactly.** `expect.series` has
    one key per node with `showInChart: true`, and **no other keys** — no missing
@@ -69,7 +93,9 @@ These are the heart of the format; the runner's `validate` enforces them and
    series, since a `source` may not set `showInChart: true` per
    `docs/contract-m1.md` §3.) This same key-set is what a conforming adapter must
    emit, and `conform` compares the two key-sets strictly — any mismatch is a
-   failure.
+   failure. An **empty** `expect.series` (`{}`) is legal when no node sets
+   `showInChart: true`; `conform` then compares two empty key-sets and passes
+   trivially.
 
 2. **Each series has `N + 1` entries**, indices `0..N`, where `N = run.steps`.
    Index 0 is the step-0 baseline (initial state, no firing); indices `1..N` are
