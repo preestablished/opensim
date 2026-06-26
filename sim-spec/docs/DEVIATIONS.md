@@ -1,0 +1,68 @@
+# Deliberate deviations from the repository catalog
+
+This file records intentional departures from the platform repository catalog
+(`docs/simulation/repos/index.html`) so they are visible and committable inside
+this repo, rather than living only in an out-of-tree document.
+
+## D1 — The conformance runner lives **in** sim-spec
+
+**Catalog framing.** The repository catalog describes `sim-spec` as
+"Specification & conformance fixtures" — the behavioral spec documents, the
+diagram JSON Schema, and the golden fixtures — and attributes *"the determinism
+conformance harness that runs sim-spec fixtures in CI"* to **`sim-engine`**.
+
+**What we actually built.** `sim-spec` also ships a thin conformance **runner**,
+the `sim-conform` crate (`crates/sim-conform`), with:
+
+- `validate` — schema + referential + fixture self-consistency checks;
+- `conform` — drives an engine adapter and diffs its per-step series against a
+  fixture's `expect.series` (exact, key-set-strict);
+- a frozen **engine-adapter JSON boundary** (`docs/contract-m1.md` §4); and
+- a **built-in reference adapter** that computes the series independently from
+  the diagram.
+
+**Why this is deliberate.** The reference adapter makes `conform` runnable
+**today, before `sim-engine` exists**. Without it, the golden fixtures could only
+be checked for well-formedness (`validate`), never for behavior, until the engine
+was written — and there would be no executable target for the engine to aim at.
+Shipping the runner and a reference adapter in the foundation repo means:
+
+1. the fixtures are proven self-consistent and behaviorally meaningful from day
+   one (a green `conform` is a real check, not a tautology); and
+2. `sim-engine` gets a concrete, frozen contract to implement against.
+
+This does **not** make `sim-spec` depend on any engine or service — it remains
+schema + data + a thin, dependency-light runner, consistent with the
+foundation-never-depends-on-services rule.
+
+### `sim-engine`'s first milestone
+
+Because the adapter boundary is frozen here, **`sim-engine`'s first milestone is
+literally: implement an adapter that makes the tap & bucket fixture pass.** That
+is, `sim-engine` provides an engine adapter (an executable speaking the
+`{ diagram, run }` → `{ series }` JSON boundary, or an in-process implementation
+of the same shapes) such that:
+
+```
+sim-conform conform fixtures/tap-and-bucket.json --engine <sim-engine-adapter>
+```
+
+exits green — its computed pool series equals `[0, 1, 2, 3, 4, 5]`. The
+determinism conformance harness the catalog assigns to `sim-engine` is then
+*this* runner, invoked from `sim-engine`'s CI; `sim-engine` implements the engine
+behind it rather than re-deriving the harness.
+
+## Out-of-band follow-up (cannot be committed from this repo)
+
+The repository catalog at `/Users/punk1290/docs/simulation/repos/index.html`
+lives **outside this git repository** and so cannot be edited by an automated
+iteration here. It must be reconciled **manually / out-of-band** to reflect D1:
+
+- **`sim-spec` entry:** note that, in addition to the schema and fixtures, it now
+  contains the thin conformance runner (`sim-conform`: `validate` + `conform`),
+  the engine-adapter JSON boundary, and a built-in reference adapter.
+- **`sim-engine` entry:** clarify that the conformance harness it "runs … in CI"
+  is `sim-spec`'s `conform`; `sim-engine` *consumes* the runner and *implements an
+  adapter* against the frozen boundary, rather than owning the harness itself.
+
+Until that edit is made, this file is the source of truth for the deviation.
