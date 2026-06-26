@@ -7,9 +7,10 @@
 //! the input so callers and tests can distinguish a malformed document from a
 //! schema violation from a semantic (referential) rule break.
 //!
-//! Later beads extend this enum: the flow bead adds a `Flow` variant and a
-//! `From<sim_expression::LabelError>` impl so a failed flow-rate resolution
-//! surfaces as an `EngineError` via `?`.
+//! The enum is `#[non_exhaustive]` because it is designed to grow: the flow bead
+//! added the `Flow` variant and a `From<sim_expression::LabelError>` impl so a
+//! failed flow-rate resolution surfaces as an `EngineError` via `?`; later beads
+//! may add more.
 
 use std::error::Error;
 use std::fmt;
@@ -17,7 +18,7 @@ use std::fmt;
 /// All errors the engine can produce when loading and running a diagram.
 ///
 /// Marked `#[non_exhaustive]`: this enum is documented to grow (the flow bead
-/// adds `Flow`, later beads may add more), so out-of-crate matches must include
+/// added `Flow`, later beads may add more), so out-of-crate matches must include
 /// a wildcard arm and adding a variant is not a breaking change.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -35,6 +36,11 @@ pub enum EngineError {
     /// (a connection's `originId` must reference a `source` and `targetId` a
     /// `pool`). Carries one message per violation.
     Validation(Vec<String>),
+    /// A connection's flow-rate `label` could not be resolved into an integer
+    /// rate. sim-expression owns label parsing, so this wraps the underlying
+    /// [`sim_expression::LabelError`] verbatim. In M1 this is always a parse
+    /// failure (the only label form is a fixed integer).
+    Flow(sim_expression::LabelError),
 }
 
 impl fmt::Display for EngineError {
@@ -53,14 +59,29 @@ impl fmt::Display for EngineError {
                 violations.len(),
                 violations.join("; ")
             ),
+            EngineError::Flow(e) => write!(f, "flow-rate resolution failed: {e}"),
         }
     }
 }
 
-impl Error for EngineError {}
+impl Error for EngineError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            // Chain to the underlying label error so callers can walk the cause.
+            EngineError::Flow(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 impl From<serde_json::Error> for EngineError {
     fn from(e: serde_json::Error) -> Self {
         EngineError::Parse(e.to_string())
+    }
+}
+
+impl From<sim_expression::LabelError> for EngineError {
+    fn from(e: sim_expression::LabelError) -> Self {
+        EngineError::Flow(e)
     }
 }
