@@ -1,0 +1,4 @@
+# Pin the toolchain for reproducible local builds and CI.
+# M1 needs only the stable channel; no nightly features are used.
+[toolchain]
+channel = "stable"

@@ -1,0 +1,12 @@
+[package]
+name = "sim-conform"
+version = "0.1.0"
+description = "Conformance runner for the sim-spec diagram contract (Milestone 1)."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No web/runtime/service/db/network dependencies (M1 constraint).
+# Subcommands (validate/conform), schema validation, and the engine-adapter
+# interface are added by later tasks; this crate is a placeholder binary for now.
+[dependencies]
