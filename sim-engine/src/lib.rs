@@ -33,3 +33,4 @@ pub mod validate;
 // introduces a public name re-exports it here.
 pub use error::EngineError; // sim-engine-xmm.2
 pub use model::{load, load_value, Diagram}; // sim-engine-xmm.2
+pub use result::RunResult; // sim-engine-xmm.3
