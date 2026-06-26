@@ -15,8 +15,10 @@
 #
 # Notes:
 # - This is a monorepo. The single `actions/checkout@v4` lays down every sibling
-#   directory, so sim-engine's `../sim-expression` / `../sim-spec` path deps and
-#   the `sim-spec/fixtures/*` fixture all resolve.
+#   directory, so sim-engine's `../sim-expression` path dependency, the sim-spec
+#   workspace (which provides `sim-conform`), and the `sim-spec/fixtures/*`
+#   fixture all resolve. (sim-spec itself is not a cargo dependency of sim-engine
+#   — it supplies the conformance runner and the fixture.)
 # - The conformance runner (`sim-conform`) lives in the sim-spec workspace and
 #   uses `edition.workspace`, so it is built from the sim-spec workspace root
 #   (`cargo build -p sim-conform`), not from sim-engine.
