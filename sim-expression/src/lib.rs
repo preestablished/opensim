@@ -17,7 +17,7 @@
 //!
 //! - [`token`] — pure tokenizer over the label string.
 //! - [`ast`]   — the abstract syntax tree (one node kind in M1).
-//! - [`eval`]  — the evaluator and the public `evaluate_flow_rate` entry point.
+//! - [`eval`]  — the evaluator and the public [`evaluate_flow_rate`] entry point.
 //! - [`error`] — the typed [`LabelError`] returned on any malformed input.
 //! - [`env`](mod@env)   — the injected [`Environment`] (node values, diagram default die).
 //! - [`rng`]   — the injected, seedable [`Rng`] used by future randomness-bearing forms.
@@ -71,7 +71,5 @@ pub mod rng;
 // promoted from plain `code` spans back to intra-doc links.
 pub use env::Environment; // sim-expression-5qm
 pub use error::LabelError; // sim-expression-5b9
+pub use eval::evaluate_flow_rate; // sim-expression-d13
 pub use rng::Rng; // sim-expression-5qm
-
-// Pending — uncommented as the owning task lands:
-//   pub use eval::evaluate_flow_rate;   // evaluator + public API task

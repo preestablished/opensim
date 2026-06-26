@@ -21,10 +21,6 @@
 ///
 /// In Milestone 1 the only variant is a fixed integer flow rate; the enum grows
 /// additively as later forms land.
-// `dead_code` is allowed because the parser/evaluator that constructs `Expr`
-// lands in a later task (tokenizer sim-expression-0y6, then the evaluator).
-// Remove this allow once the evaluator consumes the AST in non-test code.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Expr {
     /// A fixed non-negative integer flow rate, e.g. `0`, `2`, `13`.

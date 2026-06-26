@@ -39,10 +39,13 @@ pub enum LabelError {
     /// Example: dice (`"D6"`), percentages (`"20%"`), intervals.
     UnsupportedForm(String),
 
-    /// A value was outside its permitted range — for example a negative integer
-    /// where a non-negative flow rate is required.
+    /// A value was outside its permitted range — for example an integer literal
+    /// whose magnitude does not fit the supported range, or (in a later
+    /// milestone) a value where a non-negative rate is required.
     ///
-    /// Example: `"-3"`.
+    /// Example: a digit run larger than `i64::MAX`. Note that in Milestone 1 a
+    /// signed input such as `"-3"` surfaces as [`Parse`](LabelError::Parse), not
+    /// `OutOfRange`, because the M1 tokenizer does not tokenize a sign.
     OutOfRange(String),
 }
 
