@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "tap & bucket",
+  "nodes": [
+    {
+      "id": "src",
+      "type": "source",
+      "label": "Tap",
+      "activationMode": "automatic"
+    },
+    {
+      "id": "pool",
+      "type": "pool",
+      "label": "Bucket",
+      "showInChart": true,
+      "resources": {
+        "default": 0,
+        "gold": 1
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "kind": "resource",
+      "originId": "src",
+      "targetId": "pool",
+      "label": "1"
+    }
+  ]
+}
