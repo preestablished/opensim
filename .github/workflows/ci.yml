@@ -1,0 +1,72 @@
+# sim-spec conformance CI.
+#
+# On every push and pull request that touches sim-spec, this gate builds and
+# tests the conformance runner, then runs `validate` and `conform` (with the
+# built-in reference adapter) over every fixture. A red run BLOCKS merge:
+# - `cargo test` failing (schema, validate rules, adapter, or conform regress);
+# - `validate` rejecting a fixture (malformed/inconsistent fixture);
+# - `conform` failing (the reference adapter's computed series disagrees with a
+#   fixture's expected series — a real conformance break).
+# Configure this workflow as a required status check on the protected branch so
+# the block is enforced.
+name: sim-spec CI
+
+on:
+  push:
+    paths:
+      - "sim-spec/**"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    paths:
+      - "sim-spec/**"
+      - ".github/workflows/ci.yml"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: sim-spec
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (stable, matches rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Build
+        run: cargo build --locked
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Validate all fixtures
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in fixtures/*.json; do
+            echo "::group::validate $f"
+            cargo run --quiet --locked -- validate "$f"
+            echo "::endgroup::"
+          done
+
+      - name: Conform all fixtures with the reference adapter
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in fixtures/*.json; do
+            echo "::group::conform $f"
+            cargo run --quiet --locked -- conform "$f" --engine reference
+            echo "::endgroup::"
+          done
