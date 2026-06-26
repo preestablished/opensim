@@ -1,12 +1,145 @@
 //! Fixture and diagram serde model.
 //!
-//! Stub for Milestone 1 scaffold. Will hold the `serde` types that deserialize a
-//! fixture JSON file — `{ name, description, diagram, run, expect }` with the
-//! closed-object (`deny_unknown_fields`) rules from `docs/fixture-format.md` —
-//! and the diagram object model from `docs/contract-m1.md` §3.
+//! The `serde` types that deserialize a fixture JSON file —
+//! `{ name, description, diagram, run, expect }` — with the closed-object
+//! (`deny_unknown_fields`) rules from `docs/fixture-format.md`, plus the diagram
+//! object model from `docs/contract-m1.md` §3.
 //!
-//! Ownership: **sim-spec-25n authors this serde model** (it is the first
-//! consumer — `validate` must deserialize fixtures). The adapter interface
-//! (sim-spec-qpi), reference adapter (sim-spec-zkg), and conform (sim-spec-kkq)
-//! then consume these types read-only. If those tasks are ever run in parallel,
-//! gate them on sim-spec-25n so this file has a single writer.
+//! Ownership: authored by sim-spec-25n (first consumer — `validate` must
+//! deserialize fixtures). The adapter interface (sim-spec-qpi), reference
+//! adapter (sim-spec-zkg), and conform (sim-spec-kkq) consume these types. The
+//! diagram object's *well-formedness* is owned by `schema/diagram.schema.json`
+//! (run by the `schema` module); this model is intentionally lenient about the
+//! diagram structure (the schema is validated first) and strict only about the
+//! fixture wrapper, which the JSON Schema does not cover.
+
+// Shared serde contract model: several fields (connection `kind`/`label`, node
+// `label`/`activationMode`, diagram `id`/`name`) are deserialized for
+// completeness and consumed by downstream tasks (sim-spec-qpi/zkg/kkq) rather
+// than by `validate`. Allow them to be unread in this crate for now.
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+/// A fixture file: an input diagram, run parameters, and the expected output.
+/// The wrapper and its `run`/`expect` sub-objects are closed (unknown keys are a
+/// violation), matching the diagram schema's `additionalProperties: false`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fixture {
+    pub name: String,
+    pub description: String,
+    pub diagram: Diagram,
+    pub run: Run,
+    pub expect: Expect,
+}
+
+/// Run parameters. M1 supports only `mode == "quick"`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Run {
+    pub mode: String,
+    pub seed: u64,
+    pub steps: u64,
+}
+
+/// Expected per-step output. `series` values are kept as raw JSON so the
+/// "non-negative integer" rule is enforced (with a clear message) by `validate`
+/// rather than masked by a deserialization error.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Expect {
+    pub series: BTreeMap<String, Vec<Value>>,
+}
+
+/// The diagram. Structural well-formedness is owned by the JSON Schema; this
+/// model gives typed access for the referential and self-consistency checks.
+#[derive(Debug, Deserialize)]
+pub struct Diagram {
+    pub version: i64,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    pub nodes: Vec<Node>,
+    pub connections: Vec<Connection>,
+}
+
+/// An M1 node — a source or a pool, discriminated by `type`.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Node {
+    Source(SourceNode),
+    Pool(PoolNode),
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SourceNode {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(rename = "activationMode", default)]
+    pub activation_mode: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PoolNode {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(rename = "showInChart", default)]
+    pub show_in_chart: bool,
+    pub resources: BTreeMap<String, i64>,
+}
+
+/// A resource connection. M1 constraint (enforced by `validate`): `origin_id`
+/// references a source and `target_id` references a pool.
+#[derive(Debug, Deserialize)]
+pub struct Connection {
+    pub id: String,
+    pub kind: String,
+    #[serde(rename = "originId")]
+    pub origin_id: String,
+    #[serde(rename = "targetId")]
+    pub target_id: String,
+    pub label: String,
+}
+
+impl Node {
+    /// The node's id, regardless of type.
+    pub fn id(&self) -> &str {
+        match self {
+            Node::Source(s) => &s.id,
+            Node::Pool(p) => &p.id,
+        }
+    }
+
+    /// Whether this node is recorded in the chart series. Only pools can be
+    /// charted in M1 (a source carries no value series).
+    pub fn show_in_chart(&self) -> bool {
+        match self {
+            Node::Source(_) => false,
+            Node::Pool(p) => p.show_in_chart,
+        }
+    }
+
+    /// The node's initial held-resource count (sum of per-color `resources`),
+    /// or `None` for a source (which holds nothing).
+    pub fn initial_count(&self) -> Option<i64> {
+        match self {
+            Node::Source(_) => None,
+            // Saturating fold never panics on overflow. (The schema admits only
+            // the single non-negative `default` key, so multi-key overflow is
+            // unreachable for schema-valid input; this is defense in depth.)
+            Node::Pool(p) => Some(
+                p.resources
+                    .values()
+                    .copied()
+                    .fold(0i64, i64::saturating_add),
+            ),
+        }
+    }
+}

@@ -106,10 +106,11 @@ additionally diffs the adapter output against `expect.series`.
    (= `resources["default"]`). E.g. the tap & bucket pool starts at `0`, so
    `series["pool"][0] == 0`.
 
-4. **Every series value is a non-negative integer.** Values are JSON numbers with
-   no fractional part (M1 resources are integer-only). (Note: unlike the diagram's
-   flow-rate `label`, which is a JSON *string*, series values are plain JSON
-   *numbers*.)
+4. **Every series value is a non-negative integer.** Values are JSON numbers in
+   integer syntax — no decimal point and no exponent, so `2` is accepted but
+   `2.0` is rejected (even though it is mathematically integral), as are
+   negatives and non-numbers. (Note: unlike the diagram's flow-rate `label`,
+   which is a JSON *string*, series values are plain JSON *numbers*.)
 
 ## Worked example — the tap & bucket fixture
 
