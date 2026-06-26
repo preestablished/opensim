@@ -38,10 +38,15 @@ pub(crate) enum Token {
 
 /// Tokenize a label string into its [`Token`] sequence.
 ///
-/// Whitespace is skipped wherever it appears. A maximal run of ASCII digits
-/// becomes a [`Token::Integer`]. Any other character is rejected with
-/// [`LabelError::Parse`]. A digit run whose value does not fit in an `i64` is
-/// rejected with [`LabelError::OutOfRange`].
+/// Whitespace (Unicode `White_Space`, not only ASCII) is skipped wherever it
+/// appears. A maximal run of ASCII digits becomes a [`Token::Integer`]. Any
+/// other character is rejected with [`LabelError::Parse`]. A digit run whose
+/// value does not fit in an `i64` is rejected with [`LabelError::OutOfRange`].
+///
+/// The token carries the *parsed* `i64` value rather than the raw lexeme; for
+/// M1's single-integer grammar that is the only thing downstream needs, so the
+/// `parse`/overflow step is folded in here intentionally. A later milestone
+/// whose tokens depend on their original text may revisit this.
 ///
 /// An empty or all-whitespace input yields an empty `Vec` — the absent/empty
 /// label default of `1` is applied later, by the evaluator.
@@ -139,6 +144,38 @@ mod tests {
     fn rejects_overflowing_integer_with_out_of_range() {
         let huge = "99999999999999999999999999";
         assert!(matches!(tokenize(huge), Err(LabelError::OutOfRange(_))));
+    }
+
+    #[test]
+    fn i64_max_parses_and_one_past_overflows() {
+        // Pin the exact overflow seam, not just "far past it".
+        assert_eq!(
+            tokenize("9223372036854775807"),
+            Ok(vec![Token::Integer(i64::MAX)])
+        );
+        assert!(matches!(
+            tokenize("9223372036854775808"),
+            Err(LabelError::OutOfRange(_))
+        ));
+    }
+
+    #[test]
+    fn long_all_zero_run_is_value_zero_not_overflow() {
+        // The overflow guard is value-based, not length-based.
+        assert_eq!(tokenize(&"0".repeat(40)), Ok(vec![Token::Integer(0)]));
+    }
+
+    #[test]
+    fn leading_zeros_are_accepted() {
+        assert_eq!(tokenize("007"), Ok(vec![Token::Integer(7)]));
+        assert_eq!(tokenize("000"), Ok(vec![Token::Integer(0)]));
+    }
+
+    #[test]
+    fn digit_run_then_multibyte_is_parse_error_not_panic() {
+        // Exercises the digit-run break path with a multi-byte terminator: the
+        // start..end slice must stay on a char boundary.
+        assert!(matches!(tokenize("12→"), Err(LabelError::Parse(_))));
     }
 
     #[test]
