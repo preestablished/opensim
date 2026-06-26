@@ -77,7 +77,10 @@ breaking-by-default event:
 
 ## Before you push
 
-The CI gate (`.github/workflows/ci.yml`) runs the same checks locally available:
+`sim-spec` is a subdirectory of the `opensim` monorepo, so the CI gate lives at
+the **repository root**: `.github/workflows/ci.yml` (i.e. `../.github/...`
+relative to this directory). It runs the same checks you can run locally from
+`sim-spec/`:
 
 ```bash
 cd sim-spec
