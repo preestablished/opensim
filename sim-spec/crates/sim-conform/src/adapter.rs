@@ -34,6 +34,15 @@ pub struct AdapterInput {
 
 /// What an adapter returns: the per-step value series, keyed by exactly the
 /// diagram's `showInChart` nodes. Each array has `run.steps + 1` entries.
+///
+/// Note for `conform` (sim-spec-kkq): the exact, key-set-strict diff compares
+/// this `series` against the fixture's `expect.series`, which is
+/// `Vec<serde_json::Value>` (see [`crate::fixture::Expect`]). Bridge by lifting
+/// each output `i64` with `serde_json::Value::from(i64)` and comparing `Value`s,
+/// **or** by reading each expect value with `Value::as_i64()` and comparing
+/// `i64`s — do not compare a `serde_json::Number` across kinds (it derives
+/// equality on its internal variant, so `0i64` vs `0.0` vs a `NegInt(0)` would
+/// spuriously differ). Key-set equality is a direct `BTreeMap` key comparison.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdapterOutput {
@@ -105,8 +114,13 @@ impl Adapter for SubprocessAdapter {
             .map_err(|e| AdapterError::Spawn(format!("spawn '{program}': {e}")))?;
 
         // Write the input and close stdin (drop the handle) so the adapter sees
-        // EOF. M1 payloads are tiny, so writing fully before reading cannot
-        // deadlock.
+        // EOF, then `wait_with_output` (which drains stdout+stderr concurrently).
+        // This is deadlock-free as long as the serialized input fits in the OS
+        // pipe buffer (~16-64 KiB) — true for every M1 diagram (one source, one
+        // pool, one connection). `diagram` is an arbitrary Value, so a much
+        // larger future diagram could fill the pipe before the child drains it
+        // and the adapter also blocks on stdout; if that ever matters, move the
+        // stdin write to a dedicated thread.
         {
             let mut stdin = child
                 .stdin
