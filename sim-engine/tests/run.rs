@@ -1,0 +1,150 @@
+//! End-to-end acceptance tests for `sim_engine::run` (bead sim-engine-xmm.7).
+//!
+//! Drives the full public API — `load` then `run` — and checks the golden tap &
+//! bucket result plus the step-index, determinism, and mode-rejection rules.
+
+use sim_engine::{load, run, EngineError, RunParams};
+
+/// The canonical tap & bucket diagram from sim-spec/docs/contract-m1.md.
+const TAP_AND_BUCKET: &str = r#"{
+  "version": 1,
+  "name": "tap & bucket",
+  "nodes": [
+    { "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" },
+    { "id": "pool", "type": "pool", "label": "Bucket", "showInChart": true, "resources": { "default": 0 } }
+  ],
+  "connections": [
+    { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" }
+  ]
+}"#;
+
+fn params(mode: &str, seed: u64, steps: u64) -> RunParams {
+    RunParams {
+        mode: mode.to_string(),
+        seed,
+        steps,
+    }
+}
+
+#[test]
+fn golden_tap_and_bucket_run() {
+    // The headline acceptance: run(tap & bucket, {quick, 0, 5}) -> pool [0..=5].
+    let diagram = load(TAP_AND_BUCKET).unwrap();
+    let result = run(&diagram, params("quick", 0, 5)).unwrap();
+
+    assert_eq!(result.series().len(), 1, "only the pool is charted");
+    assert_eq!(result.series()["pool"], vec![0, 1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn series_has_steps_plus_one_entries() {
+    let diagram = load(TAP_AND_BUCKET).unwrap();
+    for steps in [0u64, 1, 3, 10] {
+        let result = run(&diagram, params("quick", 0, steps)).unwrap();
+        assert_eq!(
+            result.series()["pool"].len() as u64,
+            steps + 1,
+            "series for {steps} steps must have steps+1 entries"
+        );
+    }
+}
+
+#[test]
+fn steps_zero_records_only_the_baseline() {
+    let diagram = load(TAP_AND_BUCKET).unwrap();
+    let result = run(&diagram, params("quick", 0, 0)).unwrap();
+    assert_eq!(result.series()["pool"], vec![0]);
+}
+
+#[test]
+fn output_is_identical_for_any_seed() {
+    // M1 has no randomness: the seed must not affect the output.
+    let diagram = load(TAP_AND_BUCKET).unwrap();
+    let a = run(&diagram, params("quick", 0, 5)).unwrap();
+    let b = run(&diagram, params("quick", 999_999, 5)).unwrap();
+    let c = run(&diagram, params("quick", u64::MAX, 5)).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a, c);
+}
+
+#[test]
+fn non_quick_mode_is_rejected() {
+    let diagram = load(TAP_AND_BUCKET).unwrap();
+    let err = run(&diagram, params("animated", 0, 5)).unwrap_err();
+    match err {
+        EngineError::Validation(v) => {
+            assert!(v.iter().any(|m| m.contains("quick")), "got: {v:?}");
+        }
+        other => panic!("expected Validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn non_zero_initial_and_non_unit_rate_follow_the_rule() {
+    // Pool starts at 2, rate 3, 4 steps -> [2, 5, 8, 11, 14]. Implements the
+    // rule, not the golden array.
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 2 } }
+          ],
+          "connections": [
+            { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "3" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let result = run(&diagram, params("quick", 0, 4)).unwrap();
+    assert_eq!(result.series()["pool"], vec![2, 5, 8, 11, 14]);
+}
+
+#[test]
+fn rate_zero_keeps_the_pool_flat() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 7 } }
+          ],
+          "connections": [
+            { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "0" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let result = run(&diagram, params("quick", 0, 3)).unwrap();
+    assert_eq!(result.series()["pool"], vec![7, 7, 7, 7]);
+}
+
+#[test]
+fn result_serializes_to_the_contract_output() {
+    // Full pipeline output matches the frozen adapter stdout shape.
+    let diagram = load(TAP_AND_BUCKET).unwrap();
+    let result = run(&diagram, params("quick", 0, 5)).unwrap();
+    assert_eq!(
+        serde_json::to_string(&result).unwrap(),
+        r#"{"series":{"pool":[0,1,2,3,4,5]}}"#
+    );
+}
+
+#[test]
+fn run_params_deserialize_from_the_contract_run_block() {
+    let params: RunParams =
+        serde_json::from_str(r#"{ "mode": "quick", "seed": 0, "steps": 5 }"#).unwrap();
+    assert_eq!(params.mode, "quick");
+    assert_eq!(params.seed, 0);
+    assert_eq!(params.steps, 5);
+}
+
+#[test]
+fn run_params_rejects_unknown_field() {
+    let r: Result<RunParams, _> =
+        serde_json::from_str(r#"{ "mode": "quick", "seed": 0, "steps": 5, "extra": true }"#);
+    assert!(
+        r.is_err(),
+        "deny_unknown_fields should reject the extra key"
+    );
+}

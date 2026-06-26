@@ -31,6 +31,7 @@ pub mod validate;
 
 // Curated public surface (see the module-layout note above). Each bead that
 // introduces a public name re-exports it here.
+pub use engine::{run, RunParams}; // sim-engine-xmm.7
 pub use error::EngineError; // sim-engine-xmm.2
 pub use model::{load, load_value, Diagram}; // sim-engine-xmm.2
 pub use result::RunResult; // sim-engine-xmm.3
