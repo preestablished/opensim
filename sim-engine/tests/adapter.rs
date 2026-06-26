@@ -30,11 +30,17 @@ const GOLDEN_INPUT: &str = r#"{
 
 struct AdapterRun {
     stdout: String,
+    stderr: String,
     exit_code: Option<i32>,
     success: bool,
 }
 
 /// Spawn the adapter, write `stdin`, and capture its output and exit status.
+///
+/// Writing all of stdin before reading stdout is deadlock-free here because the
+/// adapter reads stdin to EOF before writing any stdout (see `src/bin/adapter.rs`),
+/// so its stdout pipe never back-pressures while we are still writing. A future
+/// adapter that interleaved reads and writes would need a concurrent writer.
 fn run_adapter(stdin: &str) -> AdapterRun {
     let mut child = Command::new(ADAPTER)
         .stdin(Stdio::piped())
@@ -57,6 +63,7 @@ fn run_adapter(stdin: &str) -> AdapterRun {
 
     AdapterRun {
         stdout: String::from_utf8(output.stdout).expect("adapter stdout is utf8"),
+        stderr: String::from_utf8(output.stderr).expect("adapter stderr is utf8"),
         exit_code: output.status.code(),
         success: output.status.success(),
     }
@@ -85,6 +92,19 @@ fn golden_round_trip_exits_zero_with_exact_series() {
 }
 
 #[test]
+fn non_golden_valid_run_round_trips() {
+    // A different steps count (not just the golden 5) -> N+1 entries.
+    let input = GOLDEN_INPUT.replace(r#""steps": 5"#, r#""steps": 3"#);
+    let run = run_adapter(&input);
+    assert!(run.success, "expected exit 0, got {:?}", run.exit_code);
+    let value: serde_json::Value = serde_json::from_str(&run.stdout).expect("valid JSON");
+    assert_eq!(
+        value,
+        serde_json::json!({ "series": { "pool": [0, 1, 2, 3] } })
+    );
+}
+
+#[test]
 fn malformed_json_exits_non_zero_with_empty_stdout() {
     let run = run_adapter("{ this is not json");
     assert!(!run.success, "malformed input must fail");
@@ -94,6 +114,7 @@ fn malformed_json_exits_non_zero_with_empty_stdout() {
         "stdout must be empty on error, got: {:?}",
         run.stdout
     );
+    assert!(!run.stderr.is_empty(), "a diagnostic must go to stderr");
 }
 
 #[test]
@@ -108,6 +129,7 @@ fn schema_invalid_diagram_exits_non_zero_with_empty_stdout() {
         "stdout must be empty, got: {:?}",
         run.stdout
     );
+    assert!(!run.stderr.is_empty(), "a diagnostic must go to stderr");
 }
 
 #[test]
@@ -115,11 +137,13 @@ fn non_quick_mode_exits_non_zero_with_empty_stdout() {
     let bad = GOLDEN_INPUT.replace(r#""mode": "quick""#, r#""mode": "animated""#);
     let run = run_adapter(&bad);
     assert!(!run.success);
+    assert_eq!(run.exit_code, Some(1));
     assert!(
         run.stdout.is_empty(),
         "stdout must be empty, got: {:?}",
         run.stdout
     );
+    assert!(!run.stderr.is_empty(), "a diagnostic must go to stderr");
 }
 
 #[test]
