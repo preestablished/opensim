@@ -71,14 +71,21 @@ impl RunRecorder {
 
     /// Append `value` as the next entry in `node_id`'s series.
     ///
+    /// Takes a `u64` — the type a node's value has (e.g. `PoolState::value`),
+    /// which also encodes the non-negativity the contract requires — so the
+    /// engine records `pool.value()` directly with no cast. It is stored as the
+    /// `i64` the serialized series uses (matching the frozen adapter-output
+    /// shape); the conversion saturates at `i64::MAX`, unreachable for realistic
+    /// M1 counts.
+    ///
     /// Called once per charted node per recorded step (the baseline at step 0,
     /// then each node's committed value after every executed step). A `node_id`
     /// that was not registered in [`new`](RunRecorder::new) is ignored, which
     /// keeps the key-set exactly the charted set even if the engine iterates all
     /// nodes.
-    pub fn record(&mut self, node_id: &str, value: i64) {
+    pub fn record(&mut self, node_id: &str, value: u64) {
         if let Some(series) = self.series.get_mut(node_id) {
-            series.push(value);
+            series.push(i64::try_from(value).unwrap_or(i64::MAX));
         }
     }
 
@@ -163,5 +170,31 @@ mod tests {
     fn empty_run_has_no_series() {
         let result = RunRecorder::new(Vec::<String>::new()).finish();
         assert_eq!(serde_json::to_string(&result).unwrap(), r#"{"series":{}}"#);
+    }
+
+    #[test]
+    fn registered_but_never_recorded_node_serializes_as_empty_array() {
+        // A charted node that is registered but never recorded keeps its key with
+        // an empty series (it would surface downstream as a conform length
+        // mismatch, not a silently dropped key).
+        let result = RunRecorder::new(["pool"]).finish();
+        assert_eq!(result.series()["pool"], Vec::<i64>::new());
+        assert_eq!(
+            serde_json::to_string(&result).unwrap(),
+            r#"{"series":{"pool":[]}}"#
+        );
+    }
+
+    #[test]
+    fn two_charted_nodes_grow_independently() {
+        // Two pools charted at once: each series accumulates its own values.
+        let mut rec = RunRecorder::new(["a", "b"]);
+        for (va, vb) in [(0u64, 0u64), (1, 2), (2, 4)] {
+            rec.record("a", va);
+            rec.record("b", vb);
+        }
+        let result = rec.finish();
+        assert_eq!(result.series()["a"], vec![0, 1, 2]);
+        assert_eq!(result.series()["b"], vec![0, 2, 4]);
     }
 }
