@@ -28,3 +28,8 @@ pub mod nodes;
 pub mod result;
 pub mod rng;
 pub mod validate;
+
+// Curated public surface (see the module-layout note above). Each bead that
+// introduces a public name re-exports it here.
+pub use error::EngineError; // sim-engine-xmm.2
+pub use model::{load, Diagram}; // sim-engine-xmm.2

@@ -1,1 +1,61 @@
-//! Error types for the engine (model-build, validation, and run failures).
+//! The crate-wide public error type.
+//!
+//! Every fallible engine operation returns [`EngineError`]. It is re-exported
+//! from the crate root (`sim_engine::EngineError`) and is the single error type
+//! threaded through loading, validation, and (in later beads) flow resolution
+//! and running. The variants intentionally separate the *layer* that rejected
+//! the input so callers and tests can distinguish a malformed document from a
+//! schema violation from a semantic (referential) rule break.
+//!
+//! Later beads extend this enum: the flow bead adds a `Flow` variant and a
+//! `From<sim_expression::LabelError>` impl so a failed flow-rate resolution
+//! surfaces as an `EngineError` via `?`.
+
+use std::error::Error;
+use std::fmt;
+
+/// All errors the engine can produce when loading and running a diagram.
+#[derive(Debug)]
+pub enum EngineError {
+    /// The input was not valid JSON, or it was valid JSON that did not match
+    /// the typed diagram model (e.g. an unknown field caught by
+    /// `deny_unknown_fields`, or an out-of-range integer).
+    Parse(String),
+    /// The diagram failed JSON Schema validation. Carries one human-readable
+    /// message per violation (the schema is checked before serde, so this is
+    /// where most structural rejections surface).
+    Schema(Vec<String>),
+    /// The diagram was schema-valid but broke an M1 semantic rule that JSON
+    /// Schema cannot express — currently the referential endpoint constraints
+    /// (a connection's `originId` must reference a `source` and `targetId` a
+    /// `pool`). Carries one message per violation.
+    Validation(Vec<String>),
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EngineError::Parse(msg) => write!(f, "parse error: {msg}"),
+            EngineError::Schema(violations) => write!(
+                f,
+                "schema validation failed ({} violation(s)): {}",
+                violations.len(),
+                violations.join("; ")
+            ),
+            EngineError::Validation(violations) => write!(
+                f,
+                "diagram validation failed ({} violation(s)): {}",
+                violations.len(),
+                violations.join("; ")
+            ),
+        }
+    }
+}
+
+impl Error for EngineError {}
+
+impl From<serde_json::Error> for EngineError {
+    fn from(e: serde_json::Error) -> Self {
+        EngineError::Parse(e.to_string())
+    }
+}

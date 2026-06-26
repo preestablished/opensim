@@ -1,0 +1,259 @@
+//! Acceptance tests for `sim_engine::load` (bead sim-engine-xmm.2).
+//!
+//! The canonical tap & bucket diagram must load; the rejection cases enumerated
+//! in the bead must each fail. Tests mutate the golden diagram with string
+//! replacement so each case differs from the accepted baseline by exactly the
+//! property under test.
+
+use sim_engine::error::EngineError;
+use sim_engine::load;
+
+/// The canonical tap & bucket *diagram* object from
+/// `sim-spec/docs/contract-m1.md` (the diagram only — `load` takes the diagram,
+/// not the `{ diagram, run }` adapter envelope).
+const GOLDEN: &str = r#"{
+  "version": 1,
+  "name": "tap & bucket",
+  "nodes": [
+    { "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" },
+    { "id": "pool", "type": "pool", "label": "Bucket", "showInChart": true, "resources": { "default": 0 } }
+  ],
+  "connections": [
+    { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" }
+  ]
+}"#;
+
+fn assert_rejected(json: &str) -> EngineError {
+    match load(json) {
+        Ok(_) => panic!("expected load to reject the diagram, but it succeeded"),
+        Err(e) => e,
+    }
+}
+
+/// Assert the diagram is rejected by the schema layer specifically.
+fn assert_schema_rejected(json: &str) {
+    match assert_rejected(json) {
+        EngineError::Schema(_) => {}
+        other => panic!("expected a schema rejection, got: {other}"),
+    }
+}
+
+#[test]
+fn golden_tap_and_bucket_loads() {
+    let diagram = load(GOLDEN).expect("canonical tap & bucket must load");
+    assert_eq!(diagram.version, 1);
+    assert_eq!(diagram.nodes.len(), 2);
+    assert_eq!(diagram.connections.len(), 1);
+    assert_eq!(diagram.name.as_deref(), Some("tap & bucket"));
+
+    // The pool starts at 0 and is charted; the source holds nothing.
+    let pool = diagram
+        .nodes
+        .iter()
+        .find(|n| n.id() == "pool")
+        .expect("pool node present");
+    assert!(pool.is_pool());
+    assert!(pool.show_in_chart());
+    assert_eq!(pool.initial_count(), Some(0));
+
+    let src = diagram
+        .nodes
+        .iter()
+        .find(|n| n.id() == "src")
+        .expect("source node present");
+    assert!(src.is_source());
+    assert!(!src.show_in_chart());
+    assert_eq!(src.initial_count(), None);
+
+    // The connection's raw flow-rate label is preserved as a string.
+    assert_eq!(diagram.connections[0].label, "1");
+}
+
+#[test]
+fn loads_with_optional_fields_absent() {
+    // id/name optional; pool label optional; source label optional; showInChart
+    // omitted (defaults to false on a pool here).
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "resources": { "default": 7 } }
+      ],
+      "connections": [
+        { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "3" }
+      ]
+    }"#;
+    let d = load(diagram).expect("minimal valid diagram loads");
+    assert_eq!(d.id, None);
+    assert_eq!(d.name, None);
+    let pool = d.nodes.iter().find(|n| n.id() == "pool").unwrap();
+    assert!(!pool.show_in_chart());
+    assert_eq!(pool.initial_count(), Some(7));
+}
+
+#[test]
+fn invalid_json_is_a_parse_error() {
+    match load("{ not valid json") {
+        Err(EngineError::Parse(_)) => {}
+        other => panic!("expected a parse error, got: {other:?}"),
+    }
+}
+
+// ---- Schema rejections ----
+
+#[test]
+fn rejects_unknown_node_type() {
+    let f = GOLDEN.replace(r#""type": "source""#, r#""type": "drain""#);
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_fractional_resource() {
+    let f = GOLDEN.replace(r#""default": 0 }"#, r#""default": 1.5 }"#);
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_negative_resource() {
+    let f = GOLDEN.replace(r#""default": 0 }"#, r#""default": -1 }"#);
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_numeric_flow_rate() {
+    // label as a JSON number, not a string.
+    let f = GOLDEN.replace(r#""label": "1" }"#, r#""label": 1 }"#);
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_fractional_flow_rate() {
+    let f = GOLDEN.replace(r#""label": "1" }"#, r#""label": "1.5" }"#);
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_negative_flow_rate() {
+    let f = GOLDEN.replace(r#""label": "1" }"#, r#""label": "-1" }"#);
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_leading_zero_flow_rate() {
+    let f = GOLDEN.replace(r#""label": "1" }"#, r#""label": "01" }"#);
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_source_carrying_resources() {
+    let f = GOLDEN.replace(
+        r#"{ "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" }"#,
+        r#"{ "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic", "resources": { "default": 0 } }"#,
+    );
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_pool_missing_resources() {
+    let f = GOLDEN.replace(
+        r#"{ "id": "pool", "type": "pool", "label": "Bucket", "showInChart": true, "resources": { "default": 0 } }"#,
+        r#"{ "id": "pool", "type": "pool", "label": "Bucket", "showInChart": true }"#,
+    );
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_activation_mode_on_pool() {
+    let f = GOLDEN.replace(
+        r#"{ "id": "pool", "type": "pool", "label": "Bucket", "showInChart": true, "resources": { "default": 0 } }"#,
+        r#"{ "id": "pool", "type": "pool", "label": "Bucket", "showInChart": true, "activationMode": "automatic", "resources": { "default": 0 } }"#,
+    );
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_show_in_chart_true_on_source() {
+    let f = GOLDEN.replace(
+        r#"{ "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" }"#,
+        r#"{ "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic", "showInChart": true }"#,
+    );
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_unknown_top_level_field() {
+    let f = GOLDEN.replace(r#""version": 1,"#, r#""version": 1, "settings": {},"#);
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_wrong_version() {
+    let f = GOLDEN.replace(r#""version": 1,"#, r#""version": 2,"#);
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_wrong_connection_kind() {
+    let f = GOLDEN.replace(r#""kind": "resource""#, r#""kind": "state""#);
+    assert_schema_rejected(&f);
+}
+
+// ---- Referential (endpoint) rejections ----
+
+#[test]
+fn rejects_dangling_target() {
+    let f = GOLDEN.replace(r#""targetId": "pool""#, r#""targetId": "ghost""#);
+    match assert_rejected(&f) {
+        EngineError::Validation(v) => {
+            assert!(
+                v.iter().any(|m| m.contains("references no node")),
+                "got: {v:?}"
+            );
+        }
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn rejects_dangling_origin() {
+    let f = GOLDEN.replace(r#""originId": "src""#, r#""originId": "ghost""#);
+    match assert_rejected(&f) {
+        EngineError::Validation(v) => {
+            assert!(
+                v.iter().any(|m| m.contains("references no node")),
+                "got: {v:?}"
+            );
+        }
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn rejects_origin_that_is_not_a_source() {
+    // Point originId at the pool (a non-source).
+    let f = GOLDEN.replace(r#""originId": "src""#, r#""originId": "pool""#);
+    match assert_rejected(&f) {
+        EngineError::Validation(v) => {
+            assert!(
+                v.iter().any(|m| m.contains("must reference a source")),
+                "got: {v:?}"
+            );
+        }
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn rejects_target_that_is_not_a_pool() {
+    // Point targetId at the source (a non-pool).
+    let f = GOLDEN.replace(r#""targetId": "pool""#, r#""targetId": "src""#);
+    match assert_rejected(&f) {
+        EngineError::Validation(v) => {
+            assert!(
+                v.iter().any(|m| m.contains("must reference a pool")),
+                "got: {v:?}"
+            );
+        }
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}

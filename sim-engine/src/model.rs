@@ -1,1 +1,218 @@
-//! The simulation model: nodes, connections, and their serde definitions.
+//! The simulation model: the diagram envelope, its nodes and connections, and
+//! the [`load`] entry point that turns raw JSON into a validated [`Diagram`].
+//!
+//! The field names and casing mirror `sim-spec/docs/contract-m1.md` §3 exactly
+//! (they are frozen for M1 and cross-referenced by downstream repos). The types
+//! are a *typed, closed* representation: every struct uses
+//! `#[serde(deny_unknown_fields)]` (the schema's `additionalProperties: false`),
+//! and a node is an enum discriminated by `type`, so a `source` carrying
+//! `resources` or a `pool` missing `resources` is rejected rather than silently
+//! absorbed by an all-optional struct.
+//!
+//! Well-formedness is enforced in two layers by [`load`]: first JSON Schema
+//! validation against the vendored `schema/diagram.schema.json` (see
+//! [`crate::validate`]), then deserialization into these types. Both layers are
+//! deliberately strict; the schema is the source of truth for value constraints
+//! (the `version`/`kind`/`activationMode` consts, the integer-string flow-rate
+//! `label` pattern, the closed `resources` object) and the typed model is a
+//! second, independent guard.
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::EngineError;
+use crate::validate;
+
+/// The diagram envelope: the top-level object the adapter hands to the engine.
+///
+/// `version` is pinned to `1` for M1 (enforced by the schema's `const`). `id`
+/// and `name` are optional and ignored by the M1 step semantic.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Diagram {
+    /// Schema/data version; `1` for M1.
+    pub version: u32,
+    /// Optional diagram id; permitted but ignored by the step semantic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Optional human diagram name; ignored by the step semantic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// All nodes in the diagram.
+    pub nodes: Vec<Node>,
+    /// All connections in the diagram.
+    pub connections: Vec<Connection>,
+}
+
+/// An M1 node — exactly one of a `source` or a `pool`, discriminated by the
+/// `type` tag. Modelling this as an enum (rather than a struct with optional
+/// fields) is what makes a malformed combination — e.g. a source with
+/// `resources`, or a pool without — unrepresentable / rejected.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Node {
+    /// An automatic resource producer (the "tap").
+    Source(SourceNode),
+    /// A resource accumulator (the "bucket").
+    Pool(PoolNode),
+}
+
+/// A `source` node. It is `automatic` and push-out only; it carries no
+/// `resources` and no value series (`showInChart: true` is rejected on a
+/// source).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceNode {
+    /// Unique node id, referenced by connections.
+    pub id: String,
+    /// Display name (human-facing); not the flow-rate label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// How the node is marked automatic. M1 needs only `"automatic"`.
+    #[serde(rename = "activationMode")]
+    pub activation_mode: ActivationMode,
+    /// A source carries no value series. The schema constrains this to `false`
+    /// (or omission); the field exists here only so an explicit `false` is not
+    /// rejected as an unknown field by `deny_unknown_fields`.
+    #[serde(
+        rename = "showInChart",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub show_in_chart: Option<bool>,
+}
+
+/// A `pool` node. It holds `resources` and may be charted.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolNode {
+    /// Unique node id, referenced by connections.
+    pub id: String,
+    /// Display name (human-facing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Whether the pool's value series is recorded. Defaults to `false`.
+    #[serde(rename = "showInChart", default)]
+    pub show_in_chart: bool,
+    /// Initial held counts, keyed by color id. Closed object; `default` only.
+    pub resources: Resources,
+}
+
+/// The closed `resources` object. M1 has exactly one implicit color, id
+/// `"default"`; later color milestones add keys instead of changing the type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resources {
+    /// Non-negative initial count for the implicit `"default"` color.
+    pub default: u64,
+}
+
+/// How a node is activated. M1 has exactly one mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActivationMode {
+    /// The node fires automatically each executed step.
+    Automatic,
+}
+
+/// A connection's kind. M1 has exactly one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionKind {
+    /// Moves integer resource units from origin to target.
+    Resource,
+}
+
+/// A resource connection. The M1 endpoint constraints (`origin_id` references a
+/// `source`, `target_id` a `pool`) are referential and enforced by
+/// [`crate::validate`], not by the type system or the schema.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Connection {
+    /// Unique connection id.
+    pub id: String,
+    /// The connection kind; `"resource"` in M1.
+    pub kind: ConnectionKind,
+    /// Origin node id; must reference a `source`.
+    #[serde(rename = "originId")]
+    pub origin_id: String,
+    /// Target node id; must reference a `pool`.
+    #[serde(rename = "targetId")]
+    pub target_id: String,
+    /// The integer flow rate, encoded as a non-negative-integer JSON string
+    /// (schema pattern `^(0|[1-9][0-9]*)$`). It is parsed to an integer rate by
+    /// the flow bead via `sim-expression`; this bead keeps it as the raw string
+    /// to reserve that seam.
+    pub label: String,
+}
+
+impl Node {
+    /// The node's id, regardless of type.
+    pub fn id(&self) -> &str {
+        match self {
+            Node::Source(s) => &s.id,
+            Node::Pool(p) => &p.id,
+        }
+    }
+
+    /// Whether this node is a `source`.
+    pub fn is_source(&self) -> bool {
+        matches!(self, Node::Source(_))
+    }
+
+    /// Whether this node is a `pool`.
+    pub fn is_pool(&self) -> bool {
+        matches!(self, Node::Pool(_))
+    }
+
+    /// Whether this node's value series is recorded. Only pools can be charted
+    /// in M1 (a source carries no value series).
+    pub fn show_in_chart(&self) -> bool {
+        match self {
+            Node::Source(_) => false,
+            Node::Pool(p) => p.show_in_chart,
+        }
+    }
+
+    /// The node's initial held-resource count (the pool's value at step 0), or
+    /// `None` for a source (which holds nothing).
+    pub fn initial_count(&self) -> Option<u64> {
+        match self {
+            Node::Source(_) => None,
+            Node::Pool(p) => Some(p.resources.default),
+        }
+    }
+}
+
+/// Load a diagram from its JSON text, fully validated and ready to run.
+///
+/// The input is the diagram object (the adapter extracts it from the
+/// `{ diagram, run }` envelope before calling this). Validation runs in three
+/// ordered layers, returning the first layer's failures:
+///
+/// 1. **Parse** the JSON text into a generic value (rejects malformed JSON).
+/// 2. **Schema** validation against the vendored `diagram.schema.json` (rejects
+///    unknown node types, fractional/negative resources, numeric or
+///    badly-formatted flow-rate labels, a source carrying `resources`, a pool
+///    missing `resources`, `activationMode` on a pool, `showInChart: true` on a
+///    source, and any unknown property).
+/// 3. **Typed deserialization** into [`Diagram`] (a second, independent guard).
+/// 4. **Referential** endpoint rules (`originId` → source, `targetId` → pool),
+///    which JSON Schema cannot express.
+pub fn load(json: &str) -> Result<Diagram, EngineError> {
+    // Layer 1: parse to a generic value so the schema can inspect it before we
+    // commit to the typed shape.
+    let value: serde_json::Value = serde_json::from_str(json)?;
+
+    // Layer 2: JSON Schema validation (the primary structural gate).
+    validate::validate_schema(&value)?;
+
+    // Layer 3: typed deserialization. The schema has already accepted the
+    // structure, so a failure here is an over-range integer or a strictness the
+    // schema does not cover; surface it as a parse error.
+    let diagram: Diagram = serde_json::from_value(value)?;
+
+    // Layer 4: referential endpoint rules.
+    validate::check_endpoints(&diagram)?;
+
+    Ok(diagram)
+}
