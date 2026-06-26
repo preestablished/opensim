@@ -3,6 +3,6 @@
 # rather than pinning an exact version, so builds use "some recent stable", not a
 # byte-for-byte identical compiler across machines. If exact reproducibility is
 # ever required, pin a concrete version here (e.g. channel = "1.94.0").
-# Matches the sibling crates (sim-spec, sim-expression).
+# Matches sim-spec's rust-toolchain.toml; sim-expression pins no toolchain.
 [toolchain]
 channel = "stable"

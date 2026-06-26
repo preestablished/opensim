@@ -11,8 +11,13 @@
 //! commit → record → step-limit check. (The register/trigger/modifier phases are
 //! out of M1 scope.)
 //!
-//! This file declares every module up front so each later milestone bead edits
-//! only its own file and never contends on `lib.rs`.
+//! This file declares every module up front so module *bodies* are filled in by
+//! their own milestone beads with minimal contention. `lib.rs` is the one
+//! intentional coordination point for the crate's public surface: following the
+//! sibling `sim-expression` convention, beads that introduce a public type
+//! curate it here via a `pub use` re-export (the engine bead, for example, adds
+//! the `run` re-export). The `sim-engine-adapter` binary is a separate crate and
+//! sees only what this crate re-exports as `pub`.
 
 pub mod engine;
 pub mod env;
