@@ -1,5 +1,150 @@
 //! Pure tokenizer over the label string.
 //!
-//! For M1 it recognizes only an integer-digit run plus surrounding whitespace;
-//! anything else surfaces as an error rather than being half-tokenized.
-//! Implemented by `sim-expression-0y6`.
+//! `tokenize` turns a raw label into a flat sequence of `Token`s. It is the
+//! first stage of the tokenizer → AST → evaluator pipeline and, like the
+//! [`ast`](crate::ast), is internal plumbing (`pub(crate)`) rather than part of
+//! the frozen public surface.
+//!
+//! # Milestone 1 scope
+//!
+//! M1 recognizes exactly one token kind — a run of ASCII digits — with
+//! surrounding and separating whitespace skipped. Any other character cannot
+//! begin a supported M1 token and is rejected with [`LabelError::Parse`] rather
+//! than being half-tokenized: no tokens are pre-authored for deferred forms
+//! (`D`, `%`, `|`, `*`, `+`/`-`, comparisons, parentheses, `:`). Those forms
+//! surface as parse errors here in M1 and become real tokens, one form at a
+//! time, in later milestones.
+//!
+//! Tokenization is a pure function: it reads only its `&str` argument and holds
+//! no I/O or global state. Enforcing the single-rate grammar (an empty label
+//! defaulting to `1`, or rejecting more than one integer) is the parser/
+//! evaluator's job, not this stage's; an empty or all-whitespace label simply
+//! tokenizes to an empty token sequence.
+
+use crate::error::LabelError;
+
+/// A single lexical token of a label.
+///
+/// In Milestone 1 the only kind is an integer literal; the enum grows additively
+/// as later grammar forms introduce their own tokens.
+// `dead_code` is allowed until the evaluator (sim-expression-d13) consumes these
+// tokens in non-test code; remove the allow once it does.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Token {
+    /// A non-negative integer literal, parsed from a run of ASCII digits.
+    Integer(i64),
+}
+
+/// Tokenize a label string into its [`Token`] sequence.
+///
+/// Whitespace is skipped wherever it appears. A maximal run of ASCII digits
+/// becomes a [`Token::Integer`]. Any other character is rejected with
+/// [`LabelError::Parse`]. A digit run whose value does not fit in an `i64` is
+/// rejected with [`LabelError::OutOfRange`].
+///
+/// An empty or all-whitespace input yields an empty `Vec` — the absent/empty
+/// label default of `1` is applied later, by the evaluator.
+// Unused until the evaluator (sim-expression-d13) calls it; see the note on `Token`.
+#[allow(dead_code)]
+pub(crate) fn tokenize(input: &str) -> Result<Vec<Token>, LabelError> {
+    let mut tokens = Vec::new();
+    let mut chars = input.char_indices().peekable();
+
+    while let Some(&(start, c)) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+
+        if c.is_ascii_digit() {
+            // Consume the maximal run of ASCII digits.
+            let mut end = start + c.len_utf8();
+            chars.next();
+            while let Some(&(i, d)) = chars.peek() {
+                if d.is_ascii_digit() {
+                    end = i + d.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let lexeme = &input[start..end];
+            let value = lexeme.parse::<i64>().map_err(|_| {
+                LabelError::OutOfRange(format!(
+                    "integer literal '{lexeme}' does not fit in the supported range"
+                ))
+            })?;
+            tokens.push(Token::Integer(value));
+            continue;
+        }
+
+        return Err(LabelError::Parse(format!(
+            "unexpected character {c:?} at byte {start}"
+        )));
+    }
+
+    Ok(tokens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokenizes_a_plain_integer() {
+        assert_eq!(tokenize("13"), Ok(vec![Token::Integer(13)]));
+        assert_eq!(tokenize("0"), Ok(vec![Token::Integer(0)]));
+    }
+
+    #[test]
+    fn skips_surrounding_whitespace() {
+        assert_eq!(tokenize("   7  "), Ok(vec![Token::Integer(7)]));
+        assert_eq!(tokenize("\t42\n"), Ok(vec![Token::Integer(42)]));
+    }
+
+    #[test]
+    fn empty_or_whitespace_only_yields_no_tokens() {
+        assert_eq!(tokenize(""), Ok(vec![]));
+        assert_eq!(tokenize("    "), Ok(vec![]));
+    }
+
+    #[test]
+    fn separated_integers_each_tokenize() {
+        // The single-rate grammar (rejecting more than one integer) is enforced
+        // later by the parser; the lexer just yields both tokens.
+        assert_eq!(
+            tokenize("1 2"),
+            Ok(vec![Token::Integer(1), Token::Integer(2)])
+        );
+    }
+
+    #[test]
+    fn rejects_trailing_garbage_with_parse_error() {
+        assert!(matches!(tokenize("12x"), Err(LabelError::Parse(_))));
+    }
+
+    #[test]
+    fn rejects_deferred_forms_with_parse_error() {
+        // Dice, percentages, intervals, multipliers, signs, comparisons, etc.
+        for bad in ["D6", "20%", "1|3", "2*x", "-3", "a>3", "(1)", "1:2"] {
+            assert!(
+                matches!(tokenize(bad), Err(LabelError::Parse(_))),
+                "expected Parse error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_overflowing_integer_with_out_of_range() {
+        let huge = "99999999999999999999999999";
+        assert!(matches!(tokenize(huge), Err(LabelError::OutOfRange(_))));
+    }
+
+    #[test]
+    fn does_not_panic_on_non_ascii() {
+        // Multi-byte UTF-8 must not cause a byte-index panic; it is a Parse error.
+        assert!(matches!(tokenize("café"), Err(LabelError::Parse(_))));
+        assert!(matches!(tokenize("→"), Err(LabelError::Parse(_))));
+    }
+}
