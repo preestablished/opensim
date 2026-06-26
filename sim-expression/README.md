@@ -26,7 +26,7 @@ following names. **They are frozen for M1**: internal details may be refined,
 but **renaming any of them is a breaking change that must be coordinated with
 the `sim-engine` M1 prompt**, which is written against these exact names.
 
-```rust
+```rust,ignore
 pub fn evaluate_flow_rate(
     label: &str,
     env: &impl Environment,
@@ -71,6 +71,9 @@ assert_eq!(evaluate_flow_rate("13", &NoEnv, &mut rng), Ok(13));
 assert_eq!(evaluate_flow_rate("",   &NoEnv, &mut rng), Ok(1)); // absent => default 1
 assert!(evaluate_flow_rate("D6",  &NoEnv, &mut rng).is_err()); // deferred form
 ```
+
+> The canonical, machine-tested version of this example is the doctest on
+> `evaluate_flow_rate` (`src/eval.rs`); keep the two in sync.
 
 ### Injected interfaces
 
@@ -119,7 +122,8 @@ cargo doc --open    # full API documentation
 
 The crate has no dependencies and needs no network, database, or services. CI
 (`.github/workflows/sim-expression-ci.yml`) runs build, test, `fmt --check`,
-`clippy -D warnings`, and a broken-doc-link check on every push and PR.
+`clippy -D warnings`, and a broken-doc-link check on every push and pull
+request that touches the crate.
 
 ## License
 
