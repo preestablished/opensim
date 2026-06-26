@@ -69,9 +69,11 @@ fn simulate(diagram: &Diagram, steps: u64) -> Result<AdapterOutput, AdapterError
     }
 
     for _step in 0..steps {
-        // Two-phase: compute this step's net inbound per pool from the current
-        // state, then commit. (For M1's source->pool topology the order is
-        // irrelevant — sources don't depend on pool state.)
+        // M1 sources have unlimited supply and do not read pool state, so each
+        // step's net inbound per pool is constant (the pre-resolved `inflows`).
+        // Applying it directly is equivalent to the §2 snapshot-then-commit step
+        // for this source->pool topology (no depletion, no capacity, no rate
+        // modifiers in M1).
         for &(target, rate) in &inflows {
             if let Some(v) = value.get_mut(target) {
                 *v = v.saturating_add(rate);
@@ -95,13 +97,22 @@ fn is_automatic_source(node: &Node) -> bool {
     }
 }
 
-/// Parse a flow-rate label (a JSON string like `"1"`) into its integer rate.
+/// Parse a flow-rate label (a JSON string like `"1"`) into its non-negative
+/// integer rate. The adapter does not assume the diagram was validated, so a
+/// non-integer or negative label is rejected here rather than silently producing
+/// a wrong (e.g. decreasing) series.
 fn parse_rate(label: &str) -> Result<i64, AdapterError> {
-    label.parse::<i64>().map_err(|e| {
+    let rate: i64 = label.parse().map_err(|e| {
         AdapterError::Protocol(format!(
             "reference adapter: invalid flow-rate label '{label}': {e}"
         ))
-    })
+    })?;
+    if rate < 0 {
+        return Err(AdapterError::Protocol(format!(
+            "reference adapter: flow-rate label '{label}' is negative"
+        )));
+    }
+    Ok(rate)
 }
 
 #[cfg(test)]
@@ -188,6 +199,47 @@ mod tests {
         let mut diagram = tap_and_bucket("1", 0, true);
         diagram["connections"][0]["label"] = serde_json::json!("not-a-number");
         match ReferenceAdapter.run(&input(diagram, 5)) {
+            Err(AdapterError::Protocol(_)) => {}
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn negative_label_is_protocol_error() {
+        let mut diagram = tap_and_bucket("1", 0, true);
+        diagram["connections"][0]["label"] = serde_json::json!("-3");
+        match ReferenceAdapter.run(&input(diagram, 5)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("negative")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_automatic_source_does_not_fire() {
+        let mut diagram = tap_and_bucket("1", 0, true);
+        diagram["nodes"][0]["activationMode"] = serde_json::json!("passive");
+        let out = ReferenceAdapter.run(&input(diagram, 4)).unwrap();
+        // A non-automatic source never fires: the pool stays at its baseline.
+        assert_eq!(out.series["pool"], vec![0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn missing_activation_mode_defaults_automatic() {
+        let mut diagram = tap_and_bucket("1", 0, true);
+        // Drop activationMode entirely; per 03-nodes.md a source defaults to automatic.
+        diagram["nodes"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("activationMode");
+        let out = ReferenceAdapter.run(&input(diagram, 3)).unwrap();
+        assert_eq!(out.series["pool"], vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn unparseable_diagram_is_protocol_error() {
+        // `nodes` is the wrong type entirely — typed Diagram deserialization fails.
+        let bad = serde_json::json!({ "version": 1, "nodes": "oops", "connections": [] });
+        match ReferenceAdapter.run(&input(bad, 1)) {
             Err(AdapterError::Protocol(_)) => {}
             other => panic!("expected Protocol error, got {other:?}"),
         }
