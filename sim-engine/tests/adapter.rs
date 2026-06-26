@@ -1,0 +1,136 @@
+//! Subprocess round-trip tests for the `sim-engine-adapter` binary (bead
+//! sim-engine-xmm.10).
+//!
+//! These drive the *built* binary over the real stdin/stdout boundary — exactly
+//! how sim-conform invokes it — rather than calling the library. The binary is
+//! located via the `CARGO_BIN_EXE_sim-engine-adapter` env var Cargo sets for
+//! integration tests.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+/// Absolute path to the built adapter binary (set by Cargo for this test).
+const ADAPTER: &str = env!("CARGO_BIN_EXE_sim-engine-adapter");
+
+/// The canonical tap & bucket adapter input: `{ diagram, run }`, no `expect`.
+const GOLDEN_INPUT: &str = r#"{
+  "diagram": {
+    "version": 1,
+    "name": "tap & bucket",
+    "nodes": [
+      { "id": "src", "type": "source", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 5 }
+}"#;
+
+struct AdapterRun {
+    stdout: String,
+    exit_code: Option<i32>,
+    success: bool,
+}
+
+/// Spawn the adapter, write `stdin`, and capture its output and exit status.
+fn run_adapter(stdin: &str) -> AdapterRun {
+    let mut child = Command::new(ADAPTER)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn sim-engine-adapter");
+
+    // Write all of stdin, then drop the handle so the child sees EOF.
+    child
+        .stdin
+        .take()
+        .expect("child stdin")
+        .write_all(stdin.as_bytes())
+        .expect("failed to write adapter stdin");
+
+    let output = child
+        .wait_with_output()
+        .expect("failed to wait for adapter");
+
+    AdapterRun {
+        stdout: String::from_utf8(output.stdout).expect("adapter stdout is utf8"),
+        exit_code: output.status.code(),
+        success: output.status.success(),
+    }
+}
+
+#[test]
+fn golden_round_trip_exits_zero_with_exact_series() {
+    let run = run_adapter(GOLDEN_INPUT);
+
+    assert!(run.success, "expected exit 0, got {:?}", run.exit_code);
+
+    let value: serde_json::Value =
+        serde_json::from_str(&run.stdout).expect("stdout must be valid JSON");
+    assert_eq!(
+        value,
+        serde_json::json!({ "series": { "pool": [0, 1, 2, 3, 4, 5] } })
+    );
+
+    // Key-set is exactly the showInChart nodes: the pool, and not the source.
+    let series = value
+        .get("series")
+        .and_then(|s| s.as_object())
+        .expect("series object");
+    let keys: Vec<&String> = series.keys().collect();
+    assert_eq!(keys, vec!["pool"], "series must key only the charted pool");
+}
+
+#[test]
+fn malformed_json_exits_non_zero_with_empty_stdout() {
+    let run = run_adapter("{ this is not json");
+    assert!(!run.success, "malformed input must fail");
+    assert_eq!(run.exit_code, Some(1));
+    assert!(
+        run.stdout.is_empty(),
+        "stdout must be empty on error, got: {:?}",
+        run.stdout
+    );
+}
+
+#[test]
+fn schema_invalid_diagram_exits_non_zero_with_empty_stdout() {
+    // Unknown node type -> schema rejection inside load_value.
+    let bad = GOLDEN_INPUT.replace(r#""type": "source""#, r#""type": "drain""#);
+    let run = run_adapter(&bad);
+    assert!(!run.success, "schema-invalid diagram must fail");
+    assert_eq!(run.exit_code, Some(1));
+    assert!(
+        run.stdout.is_empty(),
+        "stdout must be empty, got: {:?}",
+        run.stdout
+    );
+}
+
+#[test]
+fn non_quick_mode_exits_non_zero_with_empty_stdout() {
+    let bad = GOLDEN_INPUT.replace(r#""mode": "quick""#, r#""mode": "animated""#);
+    let run = run_adapter(&bad);
+    assert!(!run.success);
+    assert!(
+        run.stdout.is_empty(),
+        "stdout must be empty, got: {:?}",
+        run.stdout
+    );
+}
+
+#[test]
+fn output_is_seed_independent_at_the_boundary() {
+    let seed_0 = run_adapter(GOLDEN_INPUT);
+    let other = GOLDEN_INPUT.replace(r#""seed": 0"#, r#""seed": 4242424242"#);
+    let seed_big = run_adapter(&other);
+
+    assert!(seed_0.success && seed_big.success);
+    assert_eq!(
+        seed_0.stdout, seed_big.stdout,
+        "M1 has no randomness: stdout must be identical across seeds"
+    );
+}
