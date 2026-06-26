@@ -27,9 +27,6 @@ use crate::error::LabelError;
 ///
 /// In Milestone 1 the only kind is an integer literal; the enum grows additively
 /// as later grammar forms introduce their own tokens.
-// `dead_code` is allowed until the evaluator (sim-expression-d13) consumes these
-// tokens in non-test code; remove the allow once it does.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Token {
     /// A non-negative integer literal, parsed from a run of ASCII digits.
@@ -50,8 +47,6 @@ pub(crate) enum Token {
 ///
 /// An empty or all-whitespace input yields an empty `Vec` — the absent/empty
 /// label default of `1` is applied later, by the evaluator.
-// Unused until the evaluator (sim-expression-d13) calls it; see the note on `Token`.
-#[allow(dead_code)]
 pub(crate) fn tokenize(input: &str) -> Result<Vec<Token>, LabelError> {
     let mut tokens = Vec::new();
     let mut chars = input.char_indices().peekable();
