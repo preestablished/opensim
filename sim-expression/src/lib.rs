@@ -19,8 +19,8 @@
 //! - [`ast`]   — the abstract syntax tree (one node kind in M1).
 //! - [`eval`]  — the evaluator and the public `evaluate_flow_rate` entry point.
 //! - [`error`] — the typed [`LabelError`] returned on any malformed input.
-//! - [`env`](mod@env)   — the injected `Environment` (node values, diagram default die).
-//! - [`rng`]   — the injected, seedable `Rng` used by future randomness-bearing forms.
+//! - [`env`](mod@env)   — the injected [`Environment`] (node values, diagram default die).
+//! - [`rng`]   — the injected, seedable [`Rng`] used by future randomness-bearing forms.
 //!
 //! ## Public API contract (frozen)
 //!
@@ -34,7 +34,7 @@
 //!     -> Result<i64, LabelError>;
 //! ```
 //!
-//! plus the `Environment` and `Rng` traits and the [`LabelError`] error type.
+//! plus the [`Environment`] and [`Rng`] traits and the [`LabelError`] error type.
 //!
 //! ## Milestone 1 scope
 //!
@@ -46,7 +46,7 @@
 //! are added one form at a time. See `docs/` for the deferred-form roadmap.
 //!
 //! Evaluation is pure and deterministic. M1's single form uses neither the
-//! `Environment` nor the `Rng`, so its results are seed-independent; both
+//! [`Environment`] nor the [`Rng`], so its results are seed-independent; both
 //! interfaces still exist now so later forms slot in without an API change.
 
 // --- Module declarations -------------------------------------------------
@@ -69,9 +69,9 @@ pub mod rng;
 // Each re-export lands as its owning module implements the type/function. When
 // a symbol enters scope here, its references in the crate docs above are
 // promoted from plain `code` spans back to intra-doc links.
+pub use env::Environment; // sim-expression-5qm
 pub use error::LabelError; // sim-expression-5b9
+pub use rng::Rng; // sim-expression-5qm
 
 // Pending — uncommented as the owning task lands:
-//   pub use env::Environment;           // sim-expression-5qm
-//   pub use rng::Rng;                   // sim-expression-5qm
 //   pub use eval::evaluate_flow_rate;   // evaluator + public API task
