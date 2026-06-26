@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 # No web/runtime/service/db/network dependencies (M1 constraint).
-# Subcommands (validate/conform), schema validation, and the engine-adapter
-# interface are added by later tasks; this crate is a placeholder binary for now.
+# clap is the CLI argument parser for the validate/conform subcommands.
+# Schema validation, serde fixture model, and the engine-adapter interface are
+# wired in by later tasks against the module layout established here.
 [dependencies]
+clap = { version = "4", features = ["derive"] }
