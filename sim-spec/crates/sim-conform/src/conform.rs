@@ -22,14 +22,29 @@ use crate::fixture::Run;
 /// errors).
 pub fn run(fixtures: &[PathBuf], engine: &str) -> ExitCode {
     let adapter = make_adapter(engine);
+    let results: Vec<(&Path, Result<Vec<String>, String>)> = fixtures
+        .iter()
+        .map(|p| (p.as_path(), evaluate_path(p, adapter.as_ref())))
+        .collect();
+    if report_all(&results) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Print one report per fixture and return whether **any** fixture failed (a
+/// conformance mismatch or an operational error). Pure aggregation seam, kept
+/// separate from `ExitCode` so it can be tested directly.
+fn report_all(results: &[(&Path, Result<Vec<String>, String>)]) -> bool {
     let mut failed = false;
-    for path in fixtures {
-        match evaluate_path(path, adapter.as_ref()) {
+    for (path, result) in results {
+        match result {
             Ok(diffs) if diffs.is_empty() => {
                 println!("ok: {} conforms", path.display());
             }
             Ok(diffs) => {
-                for d in &diffs {
+                for d in diffs {
                     eprintln!("mismatch: {d}");
                 }
                 eprintln!("{}: {} conformance failure(s)", path.display(), diffs.len());
@@ -41,11 +56,7 @@ pub fn run(fixtures: &[PathBuf], engine: &str) -> ExitCode {
             }
         }
     }
-    if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
+    failed
 }
 
 /// Resolve the `--engine` value to an adapter: the literal `reference` selects
@@ -132,12 +143,17 @@ fn diff_series(
         }
         for (i, (av, ev)) in a.iter().zip(e.iter()).enumerate() {
             // Bridge i64 (adapter) vs JSON Value (expect) by reading the expect
-            // value as an integer; a non-integer expect value can never equal an
-            // integer output and is reported as a mismatch.
-            if ev.as_i64() != Some(*av) {
-                out.push(format!(
-                    "series '{key}'[{i}]: adapter {av} != expected {ev}"
-                ));
+            // value as an integer. A non-integer expect value (float / out of
+            // i64 range / non-number) can never equal an integer output; report
+            // it as a malformed expect so the failure points at the fixture, not
+            // the adapter. (A fixture that passed `validate` never reaches here
+            // malformed.)
+            match ev.as_i64() {
+                Some(e) if e == *av => {}
+                Some(e) => out.push(format!("series '{key}'[{i}]: adapter {av} != expected {e}")),
+                None => out.push(format!(
+                    "series '{key}'[{i}]: expected value {ev} is not an integer (adapter produced {av})"
+                )),
             }
         }
     }
@@ -261,5 +277,51 @@ mod tests {
             diffs.is_empty(),
             "golden fixture must conform, got {diffs:?}"
         );
+    }
+
+    #[test]
+    fn non_integer_expect_value_reports_as_malformed() {
+        // expect contains a float where the adapter produces an integer.
+        let bad = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, 2, 3, 4, 5.5]");
+        let diffs = evaluate(&bad, &ReferenceAdapter).unwrap();
+        assert!(
+            diffs.iter().any(|m| m.contains("is not an integer")),
+            "got {diffs:?}"
+        );
+    }
+
+    // ---- Exit-code aggregation (report_all) ----
+
+    fn ok_empty() -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn ok_mismatch() -> Result<Vec<String>, String> {
+        Ok(vec!["series 'pool'[1]: adapter 0 != expected 1".to_string()])
+    }
+    fn op_err() -> Result<Vec<String>, String> {
+        Err("cannot read".to_string())
+    }
+
+    #[test]
+    fn aggregate_all_pass_is_success() {
+        let p = Path::new("a.json");
+        assert!(!report_all(&[(p, ok_empty()), (p, ok_empty())]));
+    }
+
+    #[test]
+    fn aggregate_any_mismatch_is_failure() {
+        let p = Path::new("a.json");
+        assert!(report_all(&[(p, ok_empty()), (p, ok_mismatch())]));
+    }
+
+    #[test]
+    fn aggregate_operational_error_is_failure() {
+        let p = Path::new("a.json");
+        assert!(report_all(&[(p, op_err()), (p, ok_empty())]));
+    }
+
+    #[test]
+    fn aggregate_empty_is_success() {
+        assert!(!report_all(&[]));
     }
 }
