@@ -36,10 +36,16 @@ on:
     paths:
       - "sim-engine/**"
       - ".github/workflows/sim-engine-ci.yml"
+      # Re-run on a sim-spec schema change so the vendored-copy drift guard
+      # below catches drift introduced from either side.
+      - "sim-spec/schema/diagram.schema.json"
   pull_request:
     paths:
       - "sim-engine/**"
       - ".github/workflows/sim-engine-ci.yml"
+      # Re-run on a sim-spec schema change so the vendored-copy drift guard
+      # below catches drift introduced from either side.
+      - "sim-spec/schema/diagram.schema.json"
 
 permissions:
   contents: read
@@ -56,6 +62,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
+      # The engine embeds a vendored copy of the diagram schema (to stay
+      # standalone). It MUST stay byte-identical to the canonical sim-spec copy;
+      # `diff` exits non-zero on any drift and fails the job.
+      - name: Vendored schema is in lockstep with sim-spec
+        run: diff -u sim-spec/schema/diagram.schema.json sim-engine/schema/diagram.schema.json
 
       - name: Install Rust toolchain (stable, matches rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@stable
