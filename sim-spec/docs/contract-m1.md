@@ -128,13 +128,16 @@ shape. Node and connection objects are held in two arrays under the fixed keys
 | `id` | no | string | Diagram id; ignored by the M1 step semantic if present. |
 | `name` | no | string | Human diagram name; ignored by the step semantic. |
 
-**Version decision for Drain bathtub additions.** Drain nodes, pool-to-drain
-resource connections, and the future `all` flow-rate label widen the set of
-valid M1 diagrams without invalidating existing version-1 diagrams or changing
-their meaning. They therefore remain under diagram `version: 1`, and the schema
-continues to use `const: 1` rather than introducing `version: 2`. A future
-change must bump the version only when an existing valid diagram would be
-reinterpreted, rejected, or require migration.
+**Version decision for future Drain bathtub additions.** The planned
+bathtub-style Drain milestone adds drain nodes, pool-to-drain resource
+connections, and the future `all` flow-rate label only when their node,
+connection, label, and step semantics are added explicitly below. When that
+additive milestone is introduced, schema, fixture, and adapter work should
+update the version-1 contract rather than introduce parallel version-2 artifacts,
+provided existing version-1 diagrams continue to validate and keep the same
+meaning. The schema therefore continues to use `const: 1`. A future change must
+bump the version only when an existing valid diagram would be reinterpreted,
+rejected, or require migration.
 
 M1 does not define the other fields from `10`
 (`settings`/`position`/`flowMode`/`capacity` and any editor-only fields); the
