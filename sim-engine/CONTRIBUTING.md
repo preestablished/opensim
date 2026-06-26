@@ -110,12 +110,10 @@ cargo build --locked          # Cargo.lock is committed (this crate ships a bina
 cargo test --locked           # engine unit tests + adapter subprocess round-trips
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked   # broken doc links fail
 
 # Conformance gate (the merge-blocking check), from the repo root:
 #   build sim-conform from the sim-spec workspace, then:
 #   sim-conform conform sim-spec/fixtures/tap-and-bucket.json \
 #     --engine <abs path to sim-engine/target/debug/sim-engine-adapter>
 ```
-
-A `cargo doc` broken-intra-doc-link gate (as in `sim-expression-ci.yml`) is
-planned once a doc-link cleanup lands (tracked separately).
