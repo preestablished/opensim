@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "uncharted pool",
+  "nodes": [
+    {
+      "id": "src",
+      "type": "source",
+      "label": "Tap",
+      "activationMode": "automatic"
+    },
+    {
+      "id": "pool",
+      "type": "pool",
+      "label": "Bucket",
+      "showInChart": false,
+      "resources": {
+        "default": 0
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "kind": "resource",
+      "originId": "src",
+      "targetId": "pool",
+      "label": "1"
+    }
+  ]
+}

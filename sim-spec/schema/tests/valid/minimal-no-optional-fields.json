@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "minimal (no optional labels)",
+  "nodes": [
+    {
+      "id": "src",
+      "type": "source",
+      "activationMode": "automatic"
+    },
+    {
+      "id": "pool",
+      "type": "pool",
+      "showInChart": true,
+      "resources": {
+        "default": 4
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "kind": "resource",
+      "originId": "src",
+      "targetId": "pool",
+      "label": "1"
+    }
+  ]
+}
