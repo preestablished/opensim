@@ -36,7 +36,11 @@ pub enum LabelError {
     /// The label is a syntactically-recognizable grammar form that is not yet
     /// supported — it is deferred to a later milestone rather than half-parsed.
     ///
-    /// Example: dice (`"D6"`), percentages (`"20%"`), intervals.
+    /// Example: dice (`"D6"`), percentages (`"20%"`), intervals. Note that this
+    /// variant is **not produced in Milestone 1**: M1's tokenizer has no grammar
+    /// knowledge, so such inputs surface as [`Parse`](LabelError::Parse) instead.
+    /// `UnsupportedForm` is reserved for later milestones that recognize a
+    /// specific deferred form and reject it by name.
     UnsupportedForm(String),
 
     /// A value was outside its permitted range — for example an integer literal
