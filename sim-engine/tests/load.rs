@@ -264,6 +264,31 @@ fn rejects_duplicate_node_ids() {
     }
 }
 
+#[test]
+fn rejects_duplicate_connection_ids() {
+    // Two connections sharing an id are schema-valid but rejected by load.
+    let dup = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" },
+        { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" }
+      ]
+    }"#;
+    match assert_rejected(dup) {
+        EngineError::Validation(v) => {
+            assert!(
+                v.iter().any(|m| m.contains("duplicate connection id 'c1'")),
+                "got: {v:?}"
+            );
+        }
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
 // ---- Referential (endpoint) rejections ----
 
 #[test]
