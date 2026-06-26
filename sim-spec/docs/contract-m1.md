@@ -15,10 +15,13 @@ It is derived from the behavioral specification under `docs/simulation/`
 (`02-simulation-engine.md`, `03-nodes.md`, `04-connections.md`,
 `05-labels-and-expressions.md`, `08-charts-and-output.md`,
 `10-data-model-and-persistence.md`) and pins the **minimal slice** of that spec
-that M1 exercises. M1 covers exactly one `source`, one `pool`, and one `resource`
-connection between them. Anything beyond that slice (other node types, other
-label forms, capacity, colors beyond the implicit default, state connections,
-randomness) is **out of scope** and must not be pre-authored.
+that M1 exercises. The original tap-and-bucket shape covers exactly one `source`,
+one `pool`, and one `resource` connection between them. The Drain bathtub
+extension adds exactly one `drain` node reached from a `pool` by a second
+`resource` connection whose flow-rate label is either a non-negative integer
+string or the literal string `"all"`. Anything beyond that slice (other node
+types, other label forms, capacity, colors beyond the implicit default, state
+connections, randomness) is **out of scope** and must not be pre-authored.
 
 ---
 
@@ -48,9 +51,10 @@ implement. The tap & bucket series `[0, 1, 2, 3, 4, 5]` is one *instance* of thi
 rule, not the rule itself — implement from the rule, do not curve-fit the array.
 
 M1 uses only the directly-observable subset of the two-phase synchronous step
-model from `02-simulation-engine.md`. M1 has a single `source → pool` topology
-with no capacity, no contention, and no randomness, so the full snapshot/stage/
-commit machinery collapses to the following:
+model from `02-simulation-engine.md`. M1 supports the original `source → pool`
+topology and the bathtub topology `source → pool → drain`, with no capacity, no
+contention, and no randomness. The step model is therefore still a small
+snapshot/stage/commit subset:
 
 **Step 0 (baseline, no firing).**
 Record each charted node's initial value. For the M1 `pool`, that is the sum of
@@ -58,26 +62,37 @@ its initial `resources` counts (= `resources["default"]`, see §3).
 
 **Each executed step `t ≥ 1`:**
 
-1. Every node whose `activationMode` is `"automatic"` fires. In M1 only the
-   **`source`** is automatic and `activationMode` is meaningful only on the
-   source (see §3; a `pool` omits `activationMode`). A `pool` therefore never
-   "fires" — it has no outgoing resource connection and pushes nothing; its value
-   changes only by receiving inbound resources. (Equivalently: were a pool ever
-   marked `automatic`, its firing would be a defined **no-op** in M1.)
-2. A firing **`source`** is **push-out only** with an **unlimited internal
+1. Capture the **start-of-step snapshot** of every pool's held resources before
+   any source push or drain pull is staged. All flow availability for this step is
+   read from that snapshot, not from earlier movements staged in the same step.
+2. Every node whose `activationMode` is `"automatic"` fires. In M1 the
+   **`source`** and **`drain`** are automatic. `activationMode` is meaningful only
+   on those node types (see §3); a `pool` omits it and never fires.
+3. A firing **`source`** is **push-out only** with an **unlimited internal
    supply** — it never depletes and never stalls. For each of its outgoing
    `resource` connections, it emits exactly `r` units into the connection's
    target, where `r` is the connection's integer flow rate (the parsed `label`,
-   see §3). M1 sources have exactly one outgoing connection.
-3. A **`pool`**'s value at step `t` equals its value at `t − 1` plus the **net
-   inbound** resources delivered to it during step `t`. "Net inbound" is the sum
-   of all units emitted into the pool this step; in the single-source M1 topology
-   that is exactly the source's rate `r` (so for tap & bucket, `+1` per step).
-   There is **no capacity limit** in M1, so inbound is never clamped.
+   see §3). In M1 each source output targets a pool.
+4. A firing **`drain`** is **pull-in only** and destroys what it pulls. For each
+   incoming pool-to-drain `resource` connection, it evaluates the connection's
+   flow-rate label against the **source pool's start-of-step snapshot**:
+   - an integer label pulls `min(r, snapshot)` units, where `r` is the parsed
+     non-negative integer rate;
+   - the label `"all"` pulls the source pool's full start-of-step snapshot.
+   Drains hold no resources after a step; pulled units leave the economy
+   permanently.
+5. Commit all staged source pushes and drain pulls together. A **`pool`**'s value
+   at step `t` equals its value at `t - 1` plus inbound source pushes staged this
+   step minus outbound drain pulls staged from that pool this step. Commit code
+   must defensively clamp at zero rather than allowing a negative pool value; with
+   the snapshot rules above, a conforming single-drain bathtub diagram will never
+   need that clamp. There is **no capacity limit** in M1, so inbound is never
+   clamped.
 
 A pool's **value at any step** is defined as the **sum of its per-color
 `resources` counts**. In M1 the only color is the implicit `"default"`, so a
-pool's value equals `resources["default"]`.
+pool's value equals `resources["default"]`. A drain has no chartable value series
+in M1.
 
 **Determinism.** M1 has no random label forms, so the run is fully deterministic.
 `run.seed` is **recorded but does not affect output** — a conforming adapter must
@@ -100,6 +115,35 @@ A `source` (flow rate `1`, `automatic`) feeds a `pool` that starts at `0`, with
 
 Pool series = **`[0, 1, 2, 3, 4, 5]`** (6 = N+1 entries). This is *the* golden
 reference for M1.
+
+### Worked instance — bathtub with fixed drain
+
+A `source` (flow rate `2`, `automatic`) feeds a `pool` that starts at `3`, and an
+automatic `drain` pulls from that pool at rate `1`, with `run.steps = 3`:
+
+| step | start snapshot | staged flow | pool value |
+|-----:|----------------|-------------|-----------:|
+| 0 | 3 | baseline, no firing | 3 |
+| 1 | 3 | source pushes 2, drain pulls 1 | 4 |
+| 2 | 4 | source pushes 2, drain pulls 1 | 5 |
+| 3 | 5 | source pushes 2, drain pulls 1 | 6 |
+
+The drain reads the pool's value as it stood at the start of each step. It does
+not pull from the source's same-step push.
+
+### Worked instance — bathtub with `all`
+
+A `source` (flow rate `2`, `automatic`) feeds a `pool` that starts at `3`, and an
+automatic `drain` pulls from that pool with label `"all"`, with `run.steps = 2`:
+
+| step | start snapshot | staged flow | pool value |
+|-----:|----------------|-------------|-----------:|
+| 0 | 3 | baseline, no firing | 3 |
+| 1 | 3 | source pushes 2, drain pulls 3 | 2 |
+| 2 | 2 | source pushes 2, drain pulls 2 | 2 |
+
+`"all"` is therefore the full start-of-step pool snapshot, not "everything after
+same-step inbound pushes."
 
 ---
 
@@ -128,16 +172,14 @@ shape. Node and connection objects are held in two arrays under the fixed keys
 | `id` | no | string | Diagram id; ignored by the M1 step semantic if present. |
 | `name` | no | string | Human diagram name; ignored by the step semantic. |
 
-**Version decision for future Drain bathtub additions.** The planned
-bathtub-style Drain milestone adds drain nodes, pool-to-drain resource
-connections, and the future `all` flow-rate label only when their node,
-connection, label, and step semantics are added explicitly below. When that
-additive milestone is introduced, schema, fixture, and adapter work should
-update the version-1 contract rather than introduce parallel version-2 artifacts,
-provided existing version-1 diagrams continue to validate and keep the same
-meaning. The schema therefore continues to use `const: 1`. A future change must
-bump the version only when an existing valid diagram would be reinterpreted,
-rejected, or require migration.
+**Version decision for Drain bathtub additions.** Drain nodes, pool-to-drain
+resource connections, and the `"all"` flow-rate label are additive to the
+original source-to-pool contract: existing version-1 diagrams continue to
+validate and keep the same meaning. Schema, fixture, and adapter work therefore
+updates the version-1 contract rather than introducing parallel version-2
+artifacts, and the schema continues to use `const: 1`. A future change must bump
+the version only when an existing valid diagram would be reinterpreted, rejected,
+or require migration.
 
 M1 does not define the other fields from `10`
 (`settings`/`position`/`flowMode`/`capacity` and any editor-only fields); the
@@ -153,16 +195,23 @@ canonical structure rather than each inventing one.
 | Field | Required | M1 type / values | Meaning |
 |-------|:--------:|------------------|---------|
 | `id` | yes | string | Unique node id, referenced by connections. |
-| `type` | yes | `"pool"` \| `"source"` | The only two node types in M1. |
+| `type` | yes | `"pool"` \| `"source"` \| `"drain"` | The only three node types in M1. |
 | `label` | no | string | Display name (human-facing; not the flow-rate label). |
-| `activationMode` | source: yes; pool: no | `"automatic"` | How a node is marked automatic. M1 needs only `"automatic"`. Meaningful only on a `source` (which is automatic); a `pool` omits it. |
-| `showInChart` | no | boolean | Chart-recording flag (from `08`). **Schema-owned field.** When omitted it defaults to `false` (not charted). `true` is permitted **only on `pool` nodes** in M1 — a `source` carries no value series, so `showInChart: true` on a `source` is rejected. |
+| `activationMode` | source/drain: yes; pool: no | `"automatic"` | How a node is marked automatic. M1 needs only `"automatic"`. Meaningful only on `source` and `drain`; a `pool` omits it. |
+| `showInChart` | no | boolean | Chart-recording flag (from `08`). **Schema-owned field.** When omitted it defaults to `false` (not charted). `true` is permitted **only on `pool` nodes** in M1 — a `source` or `drain` carries no value series, so `showInChart: true` on either is rejected. |
 
 ### Pool (additional field)
 
 | Field | Required | M1 type / values | Meaning |
 |-------|:--------:|------------------|---------|
 | `resources` | yes | object `{ "default": <non-negative integer> }` | Initial held counts, keyed by color id. M1 has exactly one implicit color, id **`"default"`** (e.g. `{ "default": 0 }`). The object is **closed**: `"default"` is the only permitted key (`additionalProperties: false`) and it is required. The pool's value is the **sum** of these counts. Keyed-by-color shape matches `10`; later color milestones add keys instead of changing the field's type. |
+
+### Drain (additional constraints)
+
+A `drain` has no `resources` field and never holds resources between steps. It
+must not be charted in M1: `showInChart` may be omitted or explicitly `false`,
+but `showInChart: true` is rejected. Its only M1 behavior is to pull resources
+from a pool through an incoming `resource` connection and destroy them.
 
 > **Note on the default color id.** `10-data-model-and-persistence.md` illustrates
 > a multi-color palette whose example default color has id `"black"`. M1 does not
@@ -176,23 +225,33 @@ canonical structure rather than each inventing one.
 |-------|:--------:|------------------|---------|
 | `id` | yes | string | Unique connection id. |
 | `kind` | yes | `"resource"` | The only connection kind in M1. |
-| `originId` | yes | string | Must reference a **`source`** node (M1 endpoint constraint). |
-| `targetId` | yes | string | Must reference a **`pool`** node (M1 endpoint constraint). |
-| `label` | yes | string matching `^(0\|[1-9][0-9]*)$` | The integer flow rate, encoded as a **JSON string** (see below). |
+| `originId` | yes | string | Must reference either a **`source`** for source-to-pool flow or a **`pool`** for pool-to-drain flow. |
+| `targetId` | yes | string | Must reference either a **`pool`** for source-to-pool flow or a **`drain`** for pool-to-drain flow. |
+| `label` | yes | string matching `^(0\|[1-9][0-9]*\|all)$` | The flow rate, encoded as a **JSON string** (see below). |
 
-**The flow-rate `label` is a JSON string, not a JSON number.** It is constrained
-to non-negative-integer syntax by the pattern `^(0|[1-9][0-9]*)$` (no leading
-zeros except the literal `"0"`; no sign; no fraction). Implementors parse the
-string to obtain the integer rate `r`. This deliberately matches the canonical
-raw-text `label` field in `04`/`05`/`10` and **reserves the seam** where a future
+The two valid M1 resource-connection endpoint pairs are **source-to-pool** and
+**pool-to-drain**. `validate.rs` owns the value-based endpoint checks: ids must
+exist, the referenced node types must match one of those pairs, and each pool may
+have **at most one** outbound pool-to-drain resource connection. JSON Schema owns
+the object shape and label syntax, but cannot prove endpoint types by id.
+
+**The flow-rate `label` is a JSON string, not a JSON number.** It is either the
+literal `"all"` or a non-negative integer string matching `^(0|[1-9][0-9]*)$`
+(no leading zeros except the literal `"0"`; no sign; no fraction). Implementors
+parse an integer label to obtain the fixed rate `r`; `"all"` means the full
+start-of-step snapshot available at the origin pool and is valid for
+pool-to-drain connections. This deliberately matches the canonical raw-text
+`label` field in `04`/`05`/`10` and **reserves the seam** where a future
 `sim-expression` grammar widens the label to full expressions. Moving from
 string→number later would be a breaking schema change, so the string form is
 pinned now. (`04-connections.md`: an absent label defaults to rate `1`; M1 does
 **not** rely on that default — the schema makes `label` **required**, rejecting an
 absent label, and fixtures always state it explicitly.)
 
-**Integer-only.** All resource counts and flow rates are non-negative integers.
-Fractional values are rejected by the schema.
+**Integer-only except `all`.** All resource counts are non-negative integers, and
+fixed-rate labels are non-negative integer strings. Fractional values are
+rejected by the schema. The literal label `"all"` is the only non-integer M1
+flow-rate form.
 
 ### Canonical tap & bucket diagram
 
@@ -254,7 +313,8 @@ The **same shape** as a fixture's `expect.series`:
 ```
 
 - `series` is keyed by **exactly** the diagram's `showInChart` nodes — no more,
-  no less. (For tap & bucket: only the pool; the `source` has no series.)
+  no less. For tap & bucket and bathtub fixtures, only pools can appear in
+  `series`; a `source` or `drain` has no series.
 - Each array carries the **`N + 1`** step-0-baseline entries (indices
   `0..run.steps`), per §1.
 
@@ -280,15 +340,18 @@ The success path (stdin/stdout shapes above) is frozen here. The adapter
 series, and how the runner surfaces a malformed/absent adapter output as a
 non-zero `conform` exit — is defined by the engine-adapter interface task
 (`sim-spec-qpi`), not pinned in this note. A well-formed success run on stdout is
-all an adapter needs to satisfy this contract for the tap & bucket fixture.
+all an adapter needs to satisfy this contract for tap-and-bucket and bathtub
+fixtures.
 
 ---
 
 ## Scope guard
 
-If any proposed M1 work would introduce a second node type, a second label form,
-capacity logic, additional colors, state connections, or random behavior, it does
-**not** belong to M1 — drop it. The surface grows **one node type at a time** in
-later milestones, in lockstep with the engine that implements it, so the
-conformance suite stays green and meaningful. Changes to anything pinned in this
-document require a deliberate edit plus a schema/behavior changelog entry.
+If any proposed M1 work would introduce another node type beyond `source`,
+`pool`, and `drain`; another flow-rate label form beyond non-negative integer
+strings and `"all"`; capacity logic; additional colors; state connections; or
+random behavior, it does **not** belong to M1 — drop it. The surface grows one
+small behavior slice at a time, in lockstep with the engine that implements it,
+so the conformance suite stays green and meaningful. Changes to anything pinned
+in this document require a deliberate edit plus a schema/behavior changelog
+entry.
