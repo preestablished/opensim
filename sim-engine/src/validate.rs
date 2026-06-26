@@ -244,6 +244,21 @@ mod tests {
     }
 
     #[test]
+    fn multiple_distinct_duplicate_connection_ids_each_reported() {
+        let d = diagram_with_conns(vec![
+            conn("c1"),
+            conn("c1"),
+            conn("c2"),
+            conn("c2"),
+            conn("c3"),
+        ]);
+        match check_unique_connection_ids(&d) {
+            Err(EngineError::Validation(v)) => assert_eq!(v.len(), 2, "c1 and c2: {v:?}"),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
     fn multiple_distinct_duplicates_each_reported() {
         let d = diagram(vec![pool("a"), pool("a"), pool("b"), pool("b"), pool("c")]);
         match check_unique_node_ids(&d) {

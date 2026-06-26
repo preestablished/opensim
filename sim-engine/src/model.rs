@@ -208,8 +208,9 @@ pub fn load(json: &str) -> Result<Diagram, EngineError> {
 ///    missing `resources`, `activationMode` on a pool, `showInChart: true` on a
 ///    source, and any unknown property).
 /// 2. **Typed deserialization** into [`Diagram`] (a second, independent guard).
-/// 3. **Referential** rules JSON Schema cannot express: node ids are unique, and
-///    each connection's `originId` references a `source` and `targetId` a `pool`.
+/// 3. **Referential** rules JSON Schema cannot express: node ids and connection
+///    ids are each unique, and every connection's `originId` references a
+///    `source` and its `targetId` a `pool`.
 pub fn load_value(value: serde_json::Value) -> Result<Diagram, EngineError> {
     // Layer 1: JSON Schema validation (the primary structural gate).
     validate::validate_schema(&value)?;
