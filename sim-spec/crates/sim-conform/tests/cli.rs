@@ -190,33 +190,39 @@ fn conform_detects_wrong_series_length() {
 }
 
 #[test]
-fn conform_detects_extra_series_key() {
-    // expect has an extra node the adapter does not produce a series for.
+fn conform_detects_expect_extra_series_key() {
+    // expect has a node the adapter does not produce a series for, so the
+    // adapter is "missing" it (one key-set-mismatch direction).
     let f = GOLDEN.replace(
         r#""series": { "pool": [0, 1, 2, 3, 4, 5] }"#,
         r#""series": { "pool": [0, 1, 2, 3, 4, 5], "ghost": [0, 0, 0, 0, 0, 0] }"#,
     );
-    let path = temp_fixture("extra-key", &f);
+    let path = temp_fixture("expect-extra-key", &f);
     let out = run(&["conform", path.to_str().unwrap()]);
     assert!(!out.status.success());
     assert!(
-        stderr(&out).contains("ghost"),
-        "expected key-set mismatch on 'ghost', got: {}",
+        stderr(&out).contains("no series for expected node 'ghost'"),
+        "expected an adapter-missing-key diagnostic, got: {}",
         stderr(&out)
     );
     let _ = std::fs::remove_file(&path);
 }
 
 #[test]
-fn conform_detects_missing_series_key() {
-    // expect omits the charted pool the adapter does produce.
+fn conform_detects_adapter_extra_series_key() {
+    // expect omits the charted pool, so the adapter's `pool` series is an extra
+    // key the expect side does not have (the other key-set-mismatch direction).
     let f = GOLDEN.replace(
         r#""series": { "pool": [0, 1, 2, 3, 4, 5] }"#,
         r#""series": {}"#,
     );
-    let path = temp_fixture("missing-key", &f);
+    let path = temp_fixture("adapter-extra-key", &f);
     let out = run(&["conform", path.to_str().unwrap()]);
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("pool"), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).contains("unexpected series"),
+        "expected an adapter-extra-key diagnostic, got: {}",
+        stderr(&out)
+    );
     let _ = std::fs::remove_file(&path);
 }
