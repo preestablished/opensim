@@ -26,8 +26,9 @@
 //!
 //! The simulation engine (`sim-engine`, milestone #3) links this crate directly
 //! and depends on these names. They are **frozen** — internal details may be
-//! refined, but renaming any of them is a breaking change that must be
-//! coordinated with the `sim-engine` milestone:
+//! refined, but renaming any of them is a breaking change that requires
+//! updating the `sim-engine` M1 prompt, which is written against these exact
+//! names:
 //!
 //! ```ignore
 //! fn evaluate_flow_rate(label: &str, env: &impl Environment, rng: &mut impl Rng)
@@ -39,11 +40,12 @@
 //! ## Milestone 1 scope
 //!
 //! M1 implements exactly **one** label form: a fixed non-negative integer flow
-//! rate (`0`, `2`, `13`). An absent or empty label evaluates to the default
-//! rate `1`. Every other grammar form (dice, intervals, multipliers,
-//! percentages, conditions, ranges, modifiers, triggers, the function library,
-//! register formulas) and any WASM build are deferred to later milestones and
-//! are added one form at a time. See `docs/` for the deferred-form roadmap.
+//! rate (`0`, `2`, `13`). An absent, empty, or whitespace-only label evaluates
+//! to the default rate `1`. Every other grammar form (dice, intervals,
+//! multipliers, percentages, conditions, ranges, modifiers, triggers, the
+//! function library, register formulas) and any WASM build are deferred to
+//! later milestones and are added one form at a time — the deferred forms are
+//! enumerated above, and each module's docs describe how it grows.
 //!
 //! Evaluation is pure and deterministic. M1's single form uses neither the
 //! [`Environment`] nor the [`Rng`], so its results are seed-independent; both
