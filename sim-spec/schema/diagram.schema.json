@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mattsp1290/opensim/blob/main/sim-spec/schema/diagram.schema.json",
+  "title": "sim-spec Milestone 1 diagram",
+  "description": "Minimal diagram contract for Milestone 1: 'pool' and 'source' nodes and a 'resource' connection with an integer-syntax flow-rate label. Normative companion: docs/contract-m1.md. Surface is deliberately minimal; do not pre-author other node types, label forms, colors, or connection kinds.",
+  "type": "object",
+  "required": ["version", "nodes", "connections"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1,
+      "description": "Schema/data version; M1 is 1. Pinned for migrations."
+    },
+    "id": {
+      "type": "string",
+      "description": "Optional diagram id; permitted but ignored by the M1 step semantic."
+    },
+    "name": {
+      "type": "string",
+      "description": "Optional human diagram name; ignored by the step semantic."
+    },
+    "nodes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/node" }
+    },
+    "connections": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/resourceConnection" }
+    }
+  },
+  "$defs": {
+    "node": {
+      "description": "An M1 node is exactly one of a source or a pool (discriminated by 'type').",
+      "type": "object",
+      "oneOf": [
+        { "$ref": "#/$defs/sourceNode" },
+        { "$ref": "#/$defs/poolNode" }
+      ]
+    },
+    "sourceNode": {
+      "type": "object",
+      "required": ["id", "type", "activationMode"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "const": "source" },
+        "label": {
+          "type": "string",
+          "description": "Display name (human-facing); not the flow-rate label."
+        },
+        "activationMode": {
+          "const": "automatic",
+          "description": "M1 needs only 'automatic'. A source is automatic."
+        },
+        "showInChart": {
+          "const": false,
+          "description": "A source carries no value series, so showInChart:true is rejected. Only false (or omission, defaulting to false) is permitted on a source."
+        }
+      }
+    },
+    "poolNode": {
+      "type": "object",
+      "required": ["id", "type", "resources"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "const": "pool" },
+        "label": {
+          "type": "string",
+          "description": "Display name (human-facing)."
+        },
+        "showInChart": {
+          "type": "boolean",
+          "description": "Chart-recording flag. When omitted, defaults to false. May be true on a pool."
+        },
+        "resources": { "$ref": "#/$defs/resources" }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "required": ["default"],
+      "additionalProperties": false,
+      "description": "Initial held counts keyed by color id. M1 has exactly one implicit color, id 'default'. The pool's value is the sum of these counts (= the 'default' count in M1).",
+      "properties": {
+        "default": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Non-negative integer initial count. Fractional and negative values are rejected."
+        }
+      }
+    },
+    "resourceConnection": {
+      "type": "object",
+      "required": ["id", "kind", "originId", "targetId", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "const": "resource" },
+        "originId": {
+          "type": "string",
+          "description": "Origin node id. M1 constraint: must reference a 'source'. The referential check (id exists and is a source) is enforced by the runner's 'validate' rules, not by this schema (JSON Schema cannot resolve cross-references by value)."
+        },
+        "targetId": {
+          "type": "string",
+          "description": "Target node id. M1 constraint: must reference a 'pool'. Referential check enforced by 'validate', not this schema."
+        },
+        "label": { "$ref": "#/$defs/flowRateLabel" }
+      }
+    },
+    "flowRateLabel": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "description": "Flow rate as a non-negative-integer-syntax JSON string (not a number). No leading zeros except the literal '0'; no sign; no fraction. Parsed to an integer rate. Deliberately a string to reserve the sim-expression seam."
+    }
+  }
+}
