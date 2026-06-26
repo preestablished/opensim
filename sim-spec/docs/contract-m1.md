@@ -15,13 +15,13 @@ It is derived from the behavioral specification under `docs/simulation/`
 (`02-simulation-engine.md`, `03-nodes.md`, `04-connections.md`,
 `05-labels-and-expressions.md`, `08-charts-and-output.md`,
 `10-data-model-and-persistence.md`) and pins the **minimal slice** of that spec
-that M1 exercises. The original tap-and-bucket shape covers exactly one `source`,
-one `pool`, and one `resource` connection between them. The Drain bathtub
-extension adds exactly one `drain` node reached from a `pool` by a second
-`resource` connection whose flow-rate label is either a non-negative integer
-string or the literal string `"all"`. Anything beyond that slice (other node
-types, other label forms, capacity, colors beyond the implicit default, state
-connections, randomness) is **out of scope** and must not be pre-authored.
+that M1 exercises. The original tap-and-bucket shape covers `source` nodes
+pushing into `pool` nodes over `resource` connections. The Drain bathtub
+extension adds `drain` nodes reached from pools by pool-to-drain `resource`
+connections whose flow-rate label is either a non-negative integer string or the
+literal string `"all"`. Anything beyond that slice (other node types, other label
+forms, capacity, colors beyond the implicit default, state connections,
+randomness) is **out of scope** and must not be pre-authored.
 
 ---
 
@@ -72,7 +72,8 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    supply** — it never depletes and never stalls. For each of its outgoing
    `resource` connections, it emits exactly `r` units into the connection's
    target, where `r` is the connection's integer flow rate (the parsed `label`,
-   see §3). In M1 each source output targets a pool.
+   see §3). In M1 each source output targets a pool, and `"all"` is not a valid
+   source-to-pool label.
 4. A firing **`drain`** is **pull-in only** and destroys what it pulls. For each
    incoming pool-to-drain `resource` connection, it evaluates the connection's
    flow-rate label against the **source pool's start-of-step snapshot**:
@@ -227,26 +228,58 @@ from a pool through an incoming `resource` connection and destroy them.
 | `kind` | yes | `"resource"` | The only connection kind in M1. |
 | `originId` | yes | string | Must reference either a **`source`** for source-to-pool flow or a **`pool`** for pool-to-drain flow. |
 | `targetId` | yes | string | Must reference either a **`pool`** for source-to-pool flow or a **`drain`** for pool-to-drain flow. |
-| `label` | yes | string matching `^(0\|[1-9][0-9]*\|all)$` | The flow rate, encoded as a **JSON string** (see below). |
+| `label` | yes | string matching the broad M1 label pattern (see below) | The flow rate, encoded as a **JSON string**. |
 
 The two valid M1 resource-connection endpoint pairs are **source-to-pool** and
-**pool-to-drain**. `validate.rs` owns the value-based endpoint checks: ids must
-exist, the referenced node types must match one of those pairs, and each pool may
-have **at most one** outbound pool-to-drain resource connection. JSON Schema owns
-the object shape and label syntax, but cannot prove endpoint types by id.
+**pool-to-drain**. The valid endpoint/label combinations are:
+
+- **source-to-pool:** `label` must be a non-negative integer string matching
+  `^(0|[1-9][0-9]*)$`; `"all"` is invalid on source output because a source has
+  unlimited supply.
+- **pool-to-drain:** `label` may be either a non-negative integer string matching
+  `^(0|[1-9][0-9]*)$` or the literal string `"all"`.
+
+For schema implementation, the copy-pasteable broad M1 label pattern is
+`^(0|[1-9][0-9]*|all)$`. JSON Schema owns the closed object shapes, node type
+enum, connection kind, and broad label syntax. `validate.rs` owns the
+value-based checks that require resolved ids: ids must exist, referenced node
+types must match one of the valid endpoint pairs, `"all"` must be rejected unless
+the resolved endpoint pair is pool-to-drain, and each pool may have **at most
+one** outbound pool-to-drain resource connection.
+
+### M1 topology cardinality
+
+M1 accepts the following topology family:
+
+- one or more `source` nodes;
+- one or more `pool` nodes;
+- zero or more `drain` nodes;
+- every `resource` connection is either source-to-pool or pool-to-drain;
+- every `source` has at least one outbound source-to-pool connection and no
+  inbound resource connections;
+- every `drain` has at least one inbound pool-to-drain connection and no outbound
+  resource connections;
+- every `pool` may have any number of inbound source-to-pool connections, but at
+  most one outbound pool-to-drain connection.
+
+The canonical tap-and-bucket fixture is the smallest no-drain member of this
+family. The canonical bathtub fixture is the smallest drain member: one source,
+one pool, one drain, one source-to-pool connection, and one pool-to-drain
+connection. `validate.rs` owns these cardinality and reachability checks because
+JSON Schema cannot prove them by id reference.
 
 **The flow-rate `label` is a JSON string, not a JSON number.** It is either the
 literal `"all"` or a non-negative integer string matching `^(0|[1-9][0-9]*)$`
 (no leading zeros except the literal `"0"`; no sign; no fraction). Implementors
 parse an integer label to obtain the fixed rate `r`; `"all"` means the full
 start-of-step snapshot available at the origin pool and is valid for
-pool-to-drain connections. This deliberately matches the canonical raw-text
-`label` field in `04`/`05`/`10` and **reserves the seam** where a future
-`sim-expression` grammar widens the label to full expressions. Moving from
-string→number later would be a breaking schema change, so the string form is
-pinned now. (`04-connections.md`: an absent label defaults to rate `1`; M1 does
-**not** rely on that default — the schema makes `label` **required**, rejecting an
-absent label, and fixtures always state it explicitly.)
+pool-to-drain connections. Source-to-pool `"all"` is invalid. This deliberately
+matches the canonical raw-text `label` field in `04`/`05`/`10` and **reserves the
+seam** where a future `sim-expression` grammar widens the label to full
+expressions. Moving from string→number later would be a breaking schema change,
+so the string form is pinned now. (`04-connections.md`: an absent label defaults
+to rate `1`; M1 does **not** rely on that default — the schema makes `label`
+**required**, rejecting an absent label, and fixtures always state it explicitly.)
 
 **Integer-only except `all`.** All resource counts are non-negative integers, and
 fixed-rate labels are non-negative integer strings. Fractional values are
@@ -273,6 +306,40 @@ structure schema/fixture/adapter authors should mirror. The `source` omits
   ]
 }
 ```
+
+### Canonical bathtub fixture shape
+
+For the `"all"` worked instance above, the fixture's `expect.series` contains
+only the pool. The source and drain are not charted and therefore do not appear
+as series keys:
+
+```json
+{
+  "name": "bathtub all drain",
+  "description": "A source fills a pool while an automatic drain pulls the pool's full start-of-step snapshot.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "label": "Tub", "showInChart": true, "resources": { "default": 3 } },
+      { "id": "drain", "type": "drain", "label": "Drain", "activationMode": "automatic" }
+    ],
+    "connections": [
+      { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" },
+      { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "all" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 2 },
+  "expect": { "series": { "pool": [3, 2, 2] } }
+}
+```
+
+Downstream validation tests for the drain extension should include rejections for
+`resources` on a drain; `showInChart: true` on a drain; a drain key in
+`expect.series`; source-to-pool with label `"all"`; pool-to-source,
+source-to-drain, drain-to-pool, and drain-to-source endpoints; a source with an
+inbound resource connection; a drain with an outbound resource connection; and
+more than one outbound pool-to-drain connection from the same pool.
 
 ---
 
