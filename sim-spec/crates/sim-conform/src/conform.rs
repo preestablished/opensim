@@ -1,21 +1,265 @@
 //! `conform` subcommand: run fixtures through an engine adapter and diff the
 //! actual per-step series against each fixture's `expect.series`.
 //!
-//! Stub for Milestone 1 scaffold. The real implementation (drive the adapter
-//! over the JSON boundary in `adapter`, or the built-in `adapter_reference`,
-//! then perform the exact key-set-strict diff and exit non-zero on mismatch)
-//! lands in sim-spec-kkq.
+//! The diff is **exact** (no tolerance) and **key-set-strict** (`docs/contract-m1.md`
+//! §4): the adapter's series key-set must equal `expect.series`'s key-set, and
+//! every array must match element-for-element. Any extra/missing nodeId, any
+//! differing value, or any length difference is a conformance failure
+//! (non-zero exit).
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Run each fixture in `fixtures` through `engine` and diff. Stub: succeeds
-/// without running anything.
-pub fn run(fixtures: &[std::path::PathBuf], engine: &str) -> ExitCode {
-    // TODO(sim-spec-kkq): drive the adapter and perform the key-set-strict diff.
-    eprintln!(
-        "conform: not yet implemented (stub) — would run {} fixture(s) against engine '{}'",
-        fixtures.len(),
-        engine
-    );
-    ExitCode::SUCCESS
+use serde_json::Value;
+
+use crate::adapter::{Adapter, AdapterInput, SubprocessAdapter};
+use crate::adapter_reference::ReferenceAdapter;
+use crate::fixture::Run;
+
+/// Run each fixture in `fixtures` through `engine` and diff. Prints per-fixture
+/// results and returns a non-zero exit code if any fixture fails to conform (or
+/// errors).
+pub fn run(fixtures: &[PathBuf], engine: &str) -> ExitCode {
+    let adapter = make_adapter(engine);
+    let mut failed = false;
+    for path in fixtures {
+        match evaluate_path(path, adapter.as_ref()) {
+            Ok(diffs) if diffs.is_empty() => {
+                println!("ok: {} conforms", path.display());
+            }
+            Ok(diffs) => {
+                for d in &diffs {
+                    eprintln!("mismatch: {d}");
+                }
+                eprintln!("{}: {} conformance failure(s)", path.display(), diffs.len());
+                failed = true;
+            }
+            Err(e) => {
+                eprintln!("error: {}: {e}", path.display());
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Resolve the `--engine` value to an adapter: the literal `reference` selects
+/// the built-in adapter; anything else is a subprocess command line.
+fn make_adapter(engine: &str) -> Box<dyn Adapter> {
+    if engine == "reference" {
+        Box::new(ReferenceAdapter)
+    } else {
+        Box::new(SubprocessAdapter::new(engine))
+    }
+}
+
+fn evaluate_path(path: &Path, adapter: &dyn Adapter) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read: {e}"))?;
+    evaluate(&text, adapter)
+}
+
+/// Drive `adapter` with the fixture's diagram+run and diff the result against the
+/// fixture's `expect.series`. `Err` is an operational failure (bad fixture, or
+/// the adapter itself errored); `Ok(diffs)` is the conformance result (empty ==
+/// conforms).
+fn evaluate(text: &str, adapter: &dyn Adapter) -> Result<Vec<String>, String> {
+    let value: Value = serde_json::from_str(text).map_err(|e| format!("invalid JSON: {e}"))?;
+
+    let diagram = value
+        .get("diagram")
+        .ok_or_else(|| "fixture missing 'diagram'".to_string())?
+        .clone();
+    let run_value = value
+        .get("run")
+        .cloned()
+        .ok_or_else(|| "fixture missing 'run'".to_string())?;
+    let run: Run = serde_json::from_value(run_value).map_err(|e| format!("invalid 'run': {e}"))?;
+    let expect_series_value = value
+        .get("expect")
+        .and_then(|e| e.get("series"))
+        .cloned()
+        .ok_or_else(|| "fixture missing 'expect.series'".to_string())?;
+    let expect_series: BTreeMap<String, Vec<Value>> =
+        serde_json::from_value(expect_series_value)
+            .map_err(|e| format!("invalid 'expect.series': {e}"))?;
+
+    // The adapter receives diagram+run verbatim and never `expect`.
+    let input = AdapterInput { diagram, run };
+    let output = adapter.run(&input).map_err(|e| e.to_string())?;
+
+    Ok(diff_series(&output.series, &expect_series))
+}
+
+/// Compute the exact, key-set-strict diff of the adapter's `actual` series
+/// against the fixture's `expect`ed series. Returns one message per discrepancy
+/// (empty == conforms).
+fn diff_series(
+    actual: &BTreeMap<String, Vec<i64>>,
+    expect: &BTreeMap<String, Vec<Value>>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+
+    let actual_keys: BTreeSet<&str> = actual.keys().map(String::as_str).collect();
+    let expect_keys: BTreeSet<&str> = expect.keys().map(String::as_str).collect();
+
+    for missing in expect_keys.difference(&actual_keys) {
+        out.push(format!(
+            "adapter produced no series for expected node '{missing}'"
+        ));
+    }
+    for extra in actual_keys.difference(&expect_keys) {
+        out.push(format!(
+            "adapter produced unexpected series for node '{extra}'"
+        ));
+    }
+
+    // Compare values only for nodes present on both sides.
+    for key in actual_keys.intersection(&expect_keys) {
+        let a = &actual[*key];
+        let e = &expect[*key];
+        if a.len() != e.len() {
+            out.push(format!(
+                "series '{key}': adapter length {} != expected length {}",
+                a.len(),
+                e.len()
+            ));
+            continue;
+        }
+        for (i, (av, ev)) in a.iter().zip(e.iter()).enumerate() {
+            // Bridge i64 (adapter) vs JSON Value (expect) by reading the expect
+            // value as an integer; a non-integer expect value can never equal an
+            // integer output and is reported as a mismatch.
+            if ev.as_i64() != Some(*av) {
+                out.push(format!(
+                    "series '{key}'[{i}]: adapter {av} != expected {ev}"
+                ));
+            }
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::{AdapterError, AdapterOutput};
+
+    const GOLDEN: &str = r#"{
+      "name": "tap & bucket",
+      "description": "source fills pool",
+      "diagram": {
+        "version": 1,
+        "nodes": [
+          { "id": "src", "type": "source", "activationMode": "automatic" },
+          { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+        ],
+        "connections": [
+          { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" }
+        ]
+      },
+      "run": { "mode": "quick", "seed": 0, "steps": 5 },
+      "expect": { "series": { "pool": [0, 1, 2, 3, 4, 5] } }
+    }"#;
+
+    /// An adapter that returns a fixed, caller-supplied output (a stand-in for a
+    /// "wrong engine").
+    struct FixedAdapter(AdapterOutput);
+    impl Adapter for FixedAdapter {
+        fn run(&self, _input: &AdapterInput) -> Result<AdapterOutput, AdapterError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn fixed(series: &[(&str, Vec<i64>)]) -> FixedAdapter {
+        FixedAdapter(AdapterOutput {
+            series: series
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn reference_conforms_to_golden() {
+        let diffs = evaluate(GOLDEN, &ReferenceAdapter).unwrap();
+        assert!(diffs.is_empty(), "expected conformance, got {diffs:?}");
+    }
+
+    #[test]
+    fn mutated_expect_value_fails() {
+        // expect says 99 at step 5; the reference adapter computes 5.
+        let bad = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, 2, 3, 4, 99]");
+        let diffs = evaluate(&bad, &ReferenceAdapter).unwrap();
+        assert!(diffs.iter().any(|m| m.contains("[5]")), "got {diffs:?}");
+    }
+
+    #[test]
+    fn wrong_adapter_values_fail() {
+        let diffs = evaluate(GOLDEN, &fixed(&[("pool", vec![0, 0, 0, 0, 0, 0])])).unwrap();
+        assert!(!diffs.is_empty());
+    }
+
+    #[test]
+    fn extra_series_key_fails() {
+        let adapter = fixed(&[
+            ("pool", vec![0, 1, 2, 3, 4, 5]),
+            ("ghost", vec![0, 0, 0, 0, 0, 0]),
+        ]);
+        let diffs = evaluate(GOLDEN, &adapter).unwrap();
+        assert!(diffs.iter().any(|m| m.contains("unexpected series")));
+    }
+
+    #[test]
+    fn missing_series_key_fails() {
+        let diffs = evaluate(GOLDEN, &fixed(&[])).unwrap();
+        assert!(diffs
+            .iter()
+            .any(|m| m.contains("no series for expected node")));
+    }
+
+    #[test]
+    fn wrong_length_fails() {
+        let diffs = evaluate(GOLDEN, &fixed(&[("pool", vec![0, 1, 2, 3, 4])])).unwrap();
+        assert!(diffs.iter().any(|m| m.contains("length")));
+    }
+
+    #[test]
+    fn adapter_error_is_operational_error() {
+        struct ErrAdapter;
+        impl Adapter for ErrAdapter {
+            fn run(&self, _: &AdapterInput) -> Result<AdapterOutput, AdapterError> {
+                Err(AdapterError::Protocol("boom".to_string()))
+            }
+        }
+        assert!(evaluate(GOLDEN, &ErrAdapter).is_err());
+    }
+
+    #[test]
+    fn missing_expect_is_error() {
+        let no_expect = r#"{ "name": "x", "description": "y",
+            "diagram": { "version": 1, "nodes": [], "connections": [] },
+            "run": { "mode": "quick", "seed": 0, "steps": 0 } }"#;
+        assert!(evaluate(no_expect, &ReferenceAdapter).is_err());
+    }
+
+    /// Acceptance: the reference adapter conforms to the committed golden fixture
+    /// file on disk.
+    #[test]
+    fn reference_conforms_to_committed_fixture() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/tap-and-bucket.json"
+        );
+        let diffs = evaluate_path(Path::new(path), &ReferenceAdapter).unwrap();
+        assert!(
+            diffs.is_empty(),
+            "golden fixture must conform, got {diffs:?}"
+        );
+    }
 }
