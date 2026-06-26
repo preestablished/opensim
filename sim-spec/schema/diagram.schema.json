@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/mattsp1290/opensim/blob/main/sim-spec/schema/diagram.schema.json",
+  "$id": "https://raw.githubusercontent.com/mattsp1290/opensim/main/sim-spec/schema/diagram.schema.json",
   "title": "sim-spec Milestone 1 diagram",
   "description": "Minimal diagram contract for Milestone 1: 'pool' and 'source' nodes and a 'resource' connection with an integer-syntax flow-rate label. Normative companion: docs/contract-m1.md. Surface is deliberately minimal; do not pre-author other node types, label forms, colors, or connection kinds.",
   "type": "object",
