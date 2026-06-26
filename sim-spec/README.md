@@ -3,7 +3,9 @@
 The language-neutral contract for a node-based resource-economy simulation
 platform. Milestone 1 delivers exactly three things: (1) a **minimal diagram
 JSON Schema** (draft 2020-12) covering a `pool` node, a `source` node, and a
-`resource` connection with an integer flow-rate label; (2) the **"tap & bucket"
+`resource` connection whose flow-rate label is an integer-syntax string
+(pattern `^(0|[1-9][0-9]*)$`, deliberately a JSON string — not a number — to
+reserve room for richer expressions later); (2) the **"tap & bucket"
 golden fixture** — a single `source → pool` diagram plus its expected per-step
 resource series — along with the fixture file format; and (3) a thin **Rust
 conformance runner** (`sim-conform`) that validates fixtures against the schema
