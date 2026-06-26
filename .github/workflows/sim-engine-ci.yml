@@ -1,0 +1,96 @@
+# sim-engine CI.
+#
+# On every push and pull request that touches sim-engine, this gate builds,
+# tests, and lints the deterministic headless simulation core, then runs the
+# sim-spec conformance suite against the built `sim-engine-adapter`. A red run
+# BLOCKS merge:
+# - `cargo build --locked` / `cargo test` failing (engine unit tests + the
+#   adapter subprocess round-trip tests);
+# - `cargo fmt --check` or `cargo clippy -D warnings` failing;
+# - the `conform` step failing — the engine's computed series for the tap &
+#   bucket fixture disagreeing with the fixture's expected series (a real
+#   conformance break).
+# Configure this workflow as a required status check on the protected branch to
+# enforce the block.
+#
+# Notes:
+# - This is a monorepo. The single `actions/checkout@v4` lays down every sibling
+#   directory, so sim-engine's `../sim-expression` path dependency, the sim-spec
+#   workspace (which provides `sim-conform`), and the `sim-spec/fixtures/*`
+#   fixture all resolve. (sim-spec itself is not a cargo dependency of sim-engine
+#   — it supplies the conformance runner and the fixture.)
+# - The conformance runner (`sim-conform`) lives in the sim-spec workspace and
+#   uses `edition.workspace`, so it is built from the sim-spec workspace root
+#   (`cargo build -p sim-conform`), not from sim-engine.
+# - The sibling projects have their own path-filtered workflows. If several
+#   become required checks, a PR touching only one leaves the others "pending";
+#   at that point drop the `paths` filter or add the "skipped job reports
+#   success" shim. No action needed for M1.
+# - A `cargo doc` broken-intra-doc-link gate (as in sim-expression-ci.yml) is
+#   tracked separately (it needs a doc-link cleanup first); see the follow-up
+#   bead.
+name: sim-engine CI
+
+on:
+  push:
+    paths:
+      - "sim-engine/**"
+      - ".github/workflows/sim-engine-ci.yml"
+  pull_request:
+    paths:
+      - "sim-engine/**"
+      - ".github/workflows/sim-engine-ci.yml"
+
+permissions:
+  contents: read
+
+# Cancel an in-flight run when a newer commit lands on the same ref (the rapid
+# iteration branches push frequently); saves CI minutes.
+concurrency:
+  group: sim-engine-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test-conform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (stable, matches rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Build (locked)
+        working-directory: sim-engine
+        run: cargo build --locked
+
+      - name: Test (engine unit + adapter subprocess)
+        working-directory: sim-engine
+        run: cargo test --locked
+
+      - name: Format check
+        working-directory: sim-engine
+        run: cargo fmt --check
+
+      - name: Clippy (warnings are errors)
+        working-directory: sim-engine
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      # The conformance runner lives in the sim-spec workspace; build it from
+      # that workspace root so its `edition.workspace` resolves.
+      - name: Build sim-conform (from the sim-spec workspace)
+        working-directory: sim-spec
+        run: cargo build -p sim-conform --locked
+
+      # Drive the built sim-engine-adapter through sim-conform over the frozen
+      # subprocess JSON boundary. An absolute, space-free engine path is required
+      # (`--engine` is whitespace-split). A mismatch exits non-zero and fails CI.
+      - name: Conformance gate (tap & bucket via sim-engine-adapter)
+        run: |
+          set -euo pipefail
+          ENGINE="$GITHUB_WORKSPACE/sim-engine/target/debug/sim-engine-adapter"
+          sim-spec/target/debug/sim-conform conform \
+            sim-spec/fixtures/tap-and-bucket.json \
+            --engine "$ENGINE"
