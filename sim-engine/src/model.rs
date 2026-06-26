@@ -222,6 +222,7 @@ pub fn load_value(value: serde_json::Value) -> Result<Diagram, EngineError> {
     // Layer 3: referential rules. Unique ids first — endpoint resolution and the
     // engine's id-keyed state are ambiguous if ids repeat.
     validate::check_unique_node_ids(&diagram)?;
+    validate::check_unique_connection_ids(&diagram)?;
     validate::check_endpoints(&diagram)?;
 
     Ok(diagram)

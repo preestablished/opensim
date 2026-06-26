@@ -7,8 +7,9 @@
 //!    schema enforces structural well-formedness, the `const`/enum values,
 //!    `additionalProperties: false` at every level, the integer-syntax string
 //!    flow-rate `label`, and the `showInChart: true`-on-source rejection.
-//! 2. [`check_unique_node_ids`] enforces that node ids are unique — JSON Schema
-//!    cannot express cross-element uniqueness.
+//! 2. [`check_unique_node_ids`] / [`check_unique_connection_ids`] enforce that
+//!    node and connection ids are unique — JSON Schema cannot express
+//!    cross-element uniqueness.
 //! 3. [`check_endpoints`] enforces the M1 referential constraint that pure JSON
 //!    Schema cannot express: every connection's `originId` references an
 //!    existing `source` and its `targetId` an existing `pool`.
@@ -125,10 +126,58 @@ pub fn check_unique_node_ids(diagram: &Diagram) -> Result<(), EngineError> {
     }
 }
 
+/// Enforce that every connection id is unique.
+///
+/// As with node ids, JSON Schema cannot express this. Duplicate connection ids
+/// are low-impact in M1 (the engine iterates connections positionally rather
+/// than resolving them by id), but rejecting them keeps the contract honest and
+/// forward-compatible for any future feature that references a connection by id.
+/// Each duplicated id is reported once.
+pub fn check_unique_connection_ids(diagram: &Diagram) -> Result<(), EngineError> {
+    let mut seen = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for connection in &diagram.connections {
+        if !seen.insert(connection.id.as_str()) {
+            duplicates.insert(connection.id.as_str());
+        }
+    }
+
+    if duplicates.is_empty() {
+        Ok(())
+    } else {
+        Err(EngineError::Validation(
+            duplicates
+                .iter()
+                .map(|id| format!("duplicate connection id '{id}'"))
+                .collect(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Node, PoolNode, Resources, SourceNode};
+    use crate::model::{Connection, ConnectionKind, Node, PoolNode, Resources, SourceNode};
+
+    fn conn(id: &str) -> Connection {
+        Connection {
+            id: id.to_string(),
+            kind: ConnectionKind::Resource,
+            origin_id: "src".to_string(),
+            target_id: "pool".to_string(),
+            label: "1".to_string(),
+        }
+    }
+
+    fn diagram_with_conns(connections: Vec<Connection>) -> Diagram {
+        Diagram {
+            version: 1,
+            id: None,
+            name: None,
+            nodes: Vec::new(),
+            connections,
+        }
+    }
 
     fn source(id: &str) -> Node {
         Node::Source(SourceNode {
@@ -170,6 +219,25 @@ mod tests {
             Err(EngineError::Validation(v)) => {
                 assert_eq!(v.len(), 1, "each duplicated id reported once: {v:?}");
                 assert!(v[0].contains("duplicate node id 'a'"), "got: {v:?}");
+            }
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unique_connection_ids_pass() {
+        assert!(
+            check_unique_connection_ids(&diagram_with_conns(vec![conn("c1"), conn("c2")])).is_ok()
+        );
+    }
+
+    #[test]
+    fn duplicate_connection_id_is_rejected_once() {
+        let d = diagram_with_conns(vec![conn("c1"), conn("c1"), conn("c1")]);
+        match check_unique_connection_ids(&d) {
+            Err(EngineError::Validation(v)) => {
+                assert_eq!(v.len(), 1, "each duplicated id reported once: {v:?}");
+                assert!(v[0].contains("duplicate connection id 'c1'"), "got: {v:?}");
             }
             other => panic!("expected Validation, got: {other:?}"),
         }
