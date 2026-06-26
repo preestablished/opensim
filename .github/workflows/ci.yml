@@ -9,6 +9,13 @@
 #   fixture's expected series — a real conformance break).
 # Configure this workflow as a required status check on the protected branch so
 # the block is enforced.
+#
+# Caveat (monorepo): the `paths` filter below means this workflow does not run
+# for changes that never touch `sim-spec`. Today `sim-spec` is the only project,
+# so it effectively always runs. If/when other projects are added AND this is a
+# required check, a PR that touches only those projects would leave this check
+# "pending" and block merge — at that point either drop the `paths` filter or add
+# the standard "skipped job reports success" shim. No action needed for M1.
 name: sim-spec CI
 
 on:
