@@ -12,3 +12,9 @@ repository.workspace = true
 # wired in by later tasks against the module layout established here.
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# default-features disabled to drop remote-$ref resolution (reqwest/rustls/
+# aws-lc) and TLS — M1 validates a local schema with only internal $refs, so no
+# network stack is needed (keeps the runner thin and fully offline).
+jsonschema = { version = "0.46", default-features = false }
