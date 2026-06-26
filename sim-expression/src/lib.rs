@@ -18,7 +18,7 @@
 //! - [`token`] — pure tokenizer over the label string.
 //! - [`ast`]   — the abstract syntax tree (one node kind in M1).
 //! - [`eval`]  — the evaluator and the public `evaluate_flow_rate` entry point.
-//! - [`error`] — the typed `LabelError` returned on any malformed input.
+//! - [`error`] — the typed [`LabelError`] returned on any malformed input.
 //! - [`env`](mod@env)   — the injected `Environment` (node values, diagram default die).
 //! - [`rng`]   — the injected, seedable `Rng` used by future randomness-bearing forms.
 //!
@@ -34,7 +34,7 @@
 //!     -> Result<i64, LabelError>;
 //! ```
 //!
-//! plus the `Environment` and `Rng` traits and the `LabelError` error type.
+//! plus the `Environment` and `Rng` traits and the [`LabelError`] error type.
 //!
 //! ## Milestone 1 scope
 //!
@@ -66,11 +66,12 @@ pub mod rng;
 
 // --- Public API re-exports (frozen names for sim-engine) -----------------
 //
-// These are uncommented as each owning module lands its type/function. Once a
-// symbol is in scope, its references in the crate docs above (currently plain
-// `code` spans, e.g. `LabelError`) can be promoted back to intra-doc links.
-//
-//   pub use error::LabelError;          // sim-expression-5b9
+// Each re-export lands as its owning module implements the type/function. When
+// a symbol enters scope here, its references in the crate docs above are
+// promoted from plain `code` spans back to intra-doc links.
+pub use error::LabelError; // sim-expression-5b9
+
+// Pending — uncommented as the owning task lands:
 //   pub use env::Environment;           // sim-expression-5qm
 //   pub use rng::Rng;                   // sim-expression-5qm
 //   pub use eval::evaluate_flow_rate;   // evaluator + public API task
