@@ -144,6 +144,12 @@ fn is_automatic_drain(node: &Node) -> bool {
 /// adapter does not assume the diagram was validated, so non-integer labels
 /// (including `"all"` on source output) are protocol errors.
 fn parse_integer_rate(label: &str) -> Result<i64, AdapterError> {
+    if !is_canonical_integer_label(label) {
+        return Err(AdapterError::Protocol(format!(
+            "reference adapter: invalid flow-rate label '{label}'"
+        )));
+    }
+
     let rate: i64 = label.parse().map_err(|e| {
         AdapterError::Protocol(format!(
             "reference adapter: invalid flow-rate label '{label}': {e}"
@@ -155,6 +161,16 @@ fn parse_integer_rate(label: &str) -> Result<i64, AdapterError> {
         )));
     }
     Ok(rate)
+}
+
+fn is_canonical_integer_label(label: &str) -> bool {
+    match label.as_bytes() {
+        b"0" => true,
+        [first, rest @ ..] if (b'1'..=b'9').contains(first) => {
+            rest.iter().all(|b| b.is_ascii_digit())
+        }
+        _ => false,
+    }
 }
 
 /// Parse a drain pull label. `"all"` is distinct from fixed integer flow rates.
@@ -288,7 +304,16 @@ mod tests {
         let mut diagram = tap_and_bucket("1", 0, true);
         diagram["connections"][0]["label"] = serde_json::json!("-3");
         match ReferenceAdapter.run(&input(diagram, 5)) {
-            Err(AdapterError::Protocol(m)) => assert!(m.contains("negative")),
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn leading_zero_source_label_is_protocol_error() {
+        let diagram = tap_and_bucket("01", 0, true);
+        match ReferenceAdapter.run(&input(diagram, 1)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
             other => panic!("expected Protocol error, got {other:?}"),
         }
     }
@@ -387,6 +412,42 @@ mod tests {
     #[test]
     fn source_output_all_label_is_protocol_error() {
         let diagram = tap_and_bucket("all", 0, true);
+        match ReferenceAdapter.run(&input(diagram, 1)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_drain_label_is_protocol_error() {
+        let diagram = draining_pool(3, "not-a-number");
+        match ReferenceAdapter.run(&input(diagram, 1)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn negative_drain_label_is_protocol_error() {
+        let diagram = draining_pool(3, "-1");
+        match ReferenceAdapter.run(&input(diagram, 1)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn leading_zero_drain_label_is_protocol_error() {
+        let diagram = draining_pool(3, "01");
+        match ReferenceAdapter.run(&input(diagram, 1)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn signed_drain_label_is_protocol_error() {
+        let diagram = draining_pool(3, "+1");
         match ReferenceAdapter.run(&input(diagram, 1)) {
             Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
             other => panic!("expected Protocol error, got {other:?}"),
