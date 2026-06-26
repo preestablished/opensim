@@ -1,0 +1,117 @@
+# Contributing to sim-expression
+
+This crate is the label/expression engine for the simulation platform. It is
+built to **grow one grammar form at a time** while keeping a small, stable
+public API. Read this before adding a form.
+
+## Growth discipline
+
+1. **One form at a time, in lockstep with `sim-engine`.** Add a grammar form
+   only when a milestone actually needs it. Do not pre-build forms "because the
+   grammar has them." Milestone 1 ships exactly one form (the fixed integer
+   rate); everything else is deferred (see the list below).
+
+2. **The public API stays stable across additions.** The four frozen names —
+   `evaluate_flow_rate`, `Environment`, `Rng`, and `LabelError` — do not change
+   shape as forms are added. Renaming any of them is a breaking change that
+   requires coordinating with the `sim-engine` M1 prompt. A new form is an
+   **additive** change underneath that surface:
+
+   - a new token kind in `token.rs` (only when the form is actually being
+     implemented — the tokenizer stays grammar-light otherwise);
+   - a new `Expr` variant in `ast.rs` (the enum grows; existing variants are not
+     renamed);
+   - a new arm in the `eval.rs` evaluator;
+   - new `LabelError` variants if needed — the enum is `#[non_exhaustive]`, so
+     adding variants does not break downstream `match`es.
+
+3. **No speculative scaffolding, no half-parsing.** Until a form is implemented,
+   its syntax is *rejected*, not partially recognized. The M1 tokenizer has no
+   grammar knowledge, so a deferred form surfaces as a generic
+   `LabelError::Parse`, never a partially-built AST. Do not add placeholder
+   tokens, AST variants, or evaluator arms for forms you are not implementing in
+   the same change. (`LabelError::UnsupportedForm` exists for the *later*
+   milestones that choose to recognize a specific form and reject it by name.)
+
+4. **Every form lands with tests.** Cover the new form's valid cases and its
+   malformed/edge cases (each must `Err` cleanly — evaluation never panics).
+   Keep the gates green (see below).
+
+5. **Determinism is a hard contract.** Evaluation is pure and deterministic.
+   Randomness-bearing forms (dice, probabilities) must draw only from the
+   injected `Rng` and honor the engine's fixed seeded-PRNG draw order
+   (documented on the `Rng` trait), so the PRNG stream is identical across
+   conforming engines.
+
+## Architecture
+
+```text
+label string  ──tokenizer──▶  tokens  ──parser──▶  AST  ──evaluator──▶  i64 rate
+              (token.rs)              (eval.rs)   (ast.rs)  (eval.rs)
+```
+
+`token.rs`, `ast.rs`, and the `parse`/`eval` internals are `pub(crate)`
+implementation details. The only public surface is the four frozen names,
+re-exported at the crate root (see `README.md`). The value type is `i64` in M1;
+a broader value type (for the non-integer register forms) is a future additive
+change.
+
+## Deferred grammar forms (future milestones)
+
+These are specified in `docs/simulation/05-labels-and-expressions.md` and are
+**not** implemented yet. Each is added in a later milestone, one at a time, in
+the order `sim-engine` needs it.
+
+Resource-connection (flow-rate) forms:
+
+- **Dice** — `Dx`, `yDx` (e.g. `D6`, `2D5`), combining with `+`/`-`. Bare `D`
+  resolves to the diagram default die (`Environment::default_die`). First
+  randomness-bearing form — exercises the `Rng` draw order.
+- **Probability rate** — `x%` (e.g. `20%`): Bernoulli, move `1` with probability
+  `x%`.
+- **Interval** — `x|y` (e.g. `1|4`, `D6|3`): move `x` once every `y` steps;
+  carries per-connection countdown state.
+- **Multiplier** — `x*y` (e.g. `3*D3`): repeat a draw `x` times and sum.
+- **All** — `all`: move all available resources in one step.
+- **Description prefix** — `description: label` (e.g. `damage: D3`): the part
+  after `:` is the actual rate.
+
+State-connection forms (modifiers, conditions, triggers):
+
+- **Modifiers** — `+x`, `-x`, `+x%`, interval (`+xi`) and fractional (`+a/b`)
+  modifiers.
+- **Conditions** — `==x`, `!=x`, `>=x`, `<=x`, `>x`, `<x`, bare `x` (equality).
+- **Ranges** — `x..y` (also `x-y`).
+- **Triggers** — `*` (trigger) and `!` (reverse trigger).
+
+Expression language:
+
+- **Math function library** — arithmetic/comparison/logical operators and the
+  function categories (powers, roots, logs, rounding, aggregates, trig, etc.).
+  Introduces non-integer intermediate values (truncated to integer only at the
+  point of use).
+- **Register formulas** — full expressions over single-letter input variables
+  (`a`, `b`, `c`, …) bound via `Environment`.
+
+## Shared label-conformance fixtures (future)
+
+Once forms beyond the fixed rate exist, the intent is a **shared
+label-conformance fixture set** — `label string → expected value` cases —
+co-developed with the `sim-spec` repository, so that `sim-expression` and any
+other conforming evaluator are checked against the same golden corpus (mirroring
+how `sim-spec` already conformance-tests diagram behavior). M1 has no such
+fixtures yet; the crate's own unit and integration tests stand in until the
+shared corpus exists.
+
+## Quality gates
+
+Every change must keep these green; CI
+(`.github/workflows/sim-expression-ci.yml`) enforces them on push and PR:
+
+```sh
+cargo build
+cargo test
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+```
