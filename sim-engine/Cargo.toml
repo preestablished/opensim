@@ -29,7 +29,10 @@ path = "src/bin/adapter.rs"
 # not by re-parsing labels here. Version pinned alongside the path so an
 # accidental sibling major bump is caught at resolve time.
 sim-expression = { path = "../sim-expression", version = "0.1.0" }
-# Provisioned for the model/result/adapter beads (serde-derived model + JSON
-# conformance I/O); not yet exercised by the scaffold stubs.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# JSON Schema validation of the diagram on load. default-features disabled to
+# drop remote-$ref resolution (reqwest/rustls/aws-lc) and TLS — the vendored
+# schema has only internal #/$defs $refs, so validation is fully offline.
+# Mirrors sim-spec's sim-conform crate.
+jsonschema = { version = "0.46", default-features = false }
