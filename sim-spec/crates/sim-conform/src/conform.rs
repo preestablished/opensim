@@ -6,13 +6,12 @@
 //! then perform the exact key-set-strict diff and exit non-zero on mismatch)
 //! lands in sim-spec-kkq.
 
-use std::path::Path;
 use std::process::ExitCode;
 
 /// Run each fixture in `fixtures` through `engine` and diff. Stub: succeeds
 /// without running anything.
 pub fn run(fixtures: &[std::path::PathBuf], engine: &str) -> ExitCode {
-    let _ = fixtures.iter().map(Path::new);
+    // TODO(sim-spec-kkq): drive the adapter and perform the key-set-strict diff.
     eprintln!(
         "conform: not yet implemented (stub) — would run {} fixture(s) against engine '{}'",
         fixtures.len(),

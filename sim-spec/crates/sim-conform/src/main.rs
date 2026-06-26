@@ -25,7 +25,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-/// sim-spec conformance runner.
+// `about` (no value) sources the help summary from the crate `description`.
 #[derive(Debug, Parser)]
 #[command(name = "sim-conform", version, about, long_about = None)]
 struct Cli {
@@ -49,8 +49,8 @@ enum Command {
         #[arg(required = true, value_name = "FIXTURE")]
         fixtures: Vec<PathBuf>,
         /// Engine adapter to drive: a subprocess command line, or the literal
-        /// `reference` for the built-in reference adapter.
-        #[arg(long, value_name = "ADAPTER")]
+        /// `reference` for the built-in reference adapter (the default).
+        #[arg(long, value_name = "ADAPTER", default_value = "reference")]
         engine: String,
     },
 }
