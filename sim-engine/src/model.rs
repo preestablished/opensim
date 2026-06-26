@@ -186,32 +186,40 @@ impl Node {
 /// Load a diagram from its JSON text, fully validated and ready to run.
 ///
 /// The input is the diagram object (the adapter extracts it from the
-/// `{ diagram, run }` envelope before calling this). Validation runs in three
-/// ordered layers, returning the first layer's failures:
+/// `{ diagram, run }` envelope before calling this). This is a thin wrapper that
+/// parses the text and delegates to [`load_value`]; callers that already hold a
+/// parsed [`serde_json::Value`] (e.g. the adapter, which splits `diagram` from
+/// `run`) should call [`load_value`] directly to avoid a re-stringify round trip.
 ///
-/// 1. **Parse** the JSON text into a generic value (rejects malformed JSON).
-/// 2. **Schema** validation against the vendored `diagram.schema.json` (rejects
+/// See [`load_value`] for the ordered validation layers.
+pub fn load(json: &str) -> Result<Diagram, EngineError> {
+    // Parse the text into a generic value, then validate it (rejects malformed
+    // JSON before any schema work).
+    load_value(serde_json::from_str(json)?)
+}
+
+/// Validate an already-parsed diagram value and deserialize it into a [`Diagram`].
+///
+/// Validation runs in three ordered layers, returning the first layer's failures:
+///
+/// 1. **Schema** validation against the vendored `diagram.schema.json` (rejects
 ///    unknown node types, fractional/negative resources, numeric or
 ///    badly-formatted flow-rate labels, a source carrying `resources`, a pool
 ///    missing `resources`, `activationMode` on a pool, `showInChart: true` on a
 ///    source, and any unknown property).
-/// 3. **Typed deserialization** into [`Diagram`] (a second, independent guard).
-/// 4. **Referential** endpoint rules (`originId` → source, `targetId` → pool),
+/// 2. **Typed deserialization** into [`Diagram`] (a second, independent guard).
+/// 3. **Referential** endpoint rules (`originId` → source, `targetId` → pool),
 ///    which JSON Schema cannot express.
-pub fn load(json: &str) -> Result<Diagram, EngineError> {
-    // Layer 1: parse to a generic value so the schema can inspect it before we
-    // commit to the typed shape.
-    let value: serde_json::Value = serde_json::from_str(json)?;
-
-    // Layer 2: JSON Schema validation (the primary structural gate).
+pub fn load_value(value: serde_json::Value) -> Result<Diagram, EngineError> {
+    // Layer 1: JSON Schema validation (the primary structural gate).
     validate::validate_schema(&value)?;
 
-    // Layer 3: typed deserialization. The schema has already accepted the
+    // Layer 2: typed deserialization. The schema has already accepted the
     // structure, so a failure here is an over-range integer or a strictness the
     // schema does not cover; surface it as a parse error.
     let diagram: Diagram = serde_json::from_value(value)?;
 
-    // Layer 4: referential endpoint rules.
+    // Layer 3: referential endpoint rules.
     validate::check_endpoints(&diagram)?;
 
     Ok(diagram)

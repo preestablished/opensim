@@ -15,7 +15,12 @@ use std::error::Error;
 use std::fmt;
 
 /// All errors the engine can produce when loading and running a diagram.
+///
+/// Marked `#[non_exhaustive]`: this enum is documented to grow (the flow bead
+/// adds `Flow`, later beads may add more), so out-of-crate matches must include
+/// a wildcard arm and adding a variant is not a breaking change.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum EngineError {
     /// The input was not valid JSON, or it was valid JSON that did not match
     /// the typed diagram model (e.g. an unknown field caught by

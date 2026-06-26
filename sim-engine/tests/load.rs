@@ -5,8 +5,9 @@
 //! replacement so each case differs from the accepted baseline by exactly the
 //! property under test.
 
-use sim_engine::error::EngineError;
-use sim_engine::load;
+// Use the crate's curated re-exports (sim_engine::{EngineError, load, load_value})
+// rather than the module paths, so the tests also exercise the public surface.
+use sim_engine::{load, load_value, EngineError};
 
 /// The canonical tap & bucket *diagram* object from
 /// `sim-spec/docs/contract-m1.md` (the diagram only — `load` takes the diagram,
@@ -97,6 +98,16 @@ fn invalid_json_is_a_parse_error() {
         Err(EngineError::Parse(_)) => {}
         other => panic!("expected a parse error, got: {other:?}"),
     }
+}
+
+#[test]
+fn load_value_matches_load() {
+    // load(&str) is a thin wrapper over load_value(Value); the adapter seam
+    // (already-parsed value) must produce the same result.
+    let value: serde_json::Value = serde_json::from_str(GOLDEN).unwrap();
+    let from_value = load_value(value).expect("load_value accepts the golden diagram");
+    let from_str = load(GOLDEN).expect("load accepts the golden diagram");
+    assert_eq!(from_value, from_str);
 }
 
 // ---- Schema rejections ----
@@ -195,6 +206,33 @@ fn rejects_wrong_version() {
 #[test]
 fn rejects_wrong_connection_kind() {
     let f = GOLDEN.replace(r#""kind": "resource""#, r#""kind": "state""#);
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_absent_flow_rate_label() {
+    // `label` is required on a connection (M1 does not rely on the rate-1
+    // default); a connection with no label is rejected.
+    let f = GOLDEN.replace(
+        r#"{ "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" }"#,
+        r#"{ "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool" }"#,
+    );
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_extra_key_in_closed_resources_object() {
+    // resources is a closed object: `default` is the only permitted key.
+    let f = GOLDEN.replace(
+        r#""resources": { "default": 0 }"#,
+        r#""resources": { "default": 0, "black": 1 }"#,
+    );
+    assert_schema_rejected(&f);
+}
+
+#[test]
+fn rejects_missing_version() {
+    let f = GOLDEN.replace(r#""version": 1,"#, "");
     assert_schema_rejected(&f);
 }
 
