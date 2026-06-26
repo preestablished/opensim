@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "minimal drain",
+  "nodes": [
+    {
+      "id": "drain",
+      "type": "drain",
+      "activationMode": "automatic"
+    }
+  ],
+  "connections": []
+}
