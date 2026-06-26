@@ -534,6 +534,21 @@ mod tests {
     }
 
     #[test]
+    fn drain_to_drain_connection_is_invalid() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "drain_a", "type": "drain", "activationMode": "automatic" },
+            { "id": "drain_b", "type": "drain", "activationMode": "automatic" }
+          ],
+          "connections": [
+            { "id": "bad", "kind": "resource", "originId": "drain_a", "targetId": "drain_b", "label": "1" }
+          ]
+        }"#;
+        assert_violates(diagram, "not supported in M1");
+    }
+
+    #[test]
     fn source_to_drain_connection_is_invalid() {
         let diagram = r#"{
           "version": 1,
