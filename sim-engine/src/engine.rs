@@ -81,9 +81,10 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
     // The recorded set is exactly the showInChart nodes (M1: the pool),
     // deduplicated: a malformed diagram with duplicate node ids must not record a
     // charted id more than once per step, which would violate the N+1
-    // series-length contract. (load() should ultimately reject duplicate ids —
-    // see the unique-node-id follow-up bead — but this keeps run() robust on its
-    // own.) Collecting through a BTreeSet also fixes the recorded order.
+    // series-length contract. load() now rejects duplicate ids
+    // (validate::check_unique_node_ids), so this is defense-in-depth for any
+    // caller that builds a Diagram without going through load(). Collecting
+    // through a BTreeSet also fixes the recorded order.
     let charted_ids: Vec<String> = diagram
         .nodes
         .iter()
@@ -171,11 +172,10 @@ mod tests {
     use crate::model::{Node, PoolNode, Resources};
 
     /// Regression for the duplicate-node-id case: even if a malformed diagram
-    /// carries two charted nodes sharing an id (which `load` does not yet
-    /// reject), `run` must record that id exactly once per step, so the series
-    /// length stays `steps + 1`. Built directly (not via `load`) so the test
-    /// stays valid once the unique-node-id validation bead makes `load` reject
-    /// duplicates.
+    /// carries two charted nodes sharing an id, `run` must record that id exactly
+    /// once per step, so the series length stays `steps + 1`. `load` now rejects
+    /// duplicate ids, so this is built directly (not via `load`) to exercise
+    /// `run`'s defense-in-depth on a hand-constructed diagram.
     #[test]
     fn duplicate_charted_ids_do_not_inflate_series_length() {
         let diagram = Diagram {

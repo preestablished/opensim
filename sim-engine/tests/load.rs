@@ -236,6 +236,34 @@ fn rejects_missing_version() {
     assert_schema_rejected(&f);
 }
 
+// ---- Uniqueness rejection ----
+
+#[test]
+fn rejects_duplicate_node_ids() {
+    // Two nodes sharing an id are individually schema-valid (JSON Schema cannot
+    // express cross-element uniqueness) but rejected by load's uniqueness check.
+    let dup = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+        { "id": "pool", "type": "pool", "resources": { "default": 5 } }
+      ],
+      "connections": [
+        { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" }
+      ]
+    }"#;
+    match assert_rejected(dup) {
+        EngineError::Validation(v) => {
+            assert!(
+                v.iter().any(|m| m.contains("duplicate node id 'pool'")),
+                "got: {v:?}"
+            );
+        }
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
 // ---- Referential (endpoint) rejections ----
 
 #[test]
