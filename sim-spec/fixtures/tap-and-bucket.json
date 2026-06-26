@@ -1,0 +1,17 @@
+{
+  "name": "tap & bucket",
+  "description": "A source (rate 1, automatic) fills a pool that starts at 0; each executed step adds 1, so the pool's recorded value rises by 1 per step. THE golden M1 reference.",
+  "diagram": {
+    "version": 1,
+    "name": "tap & bucket",
+    "nodes": [
+      { "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "label": "Bucket", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 5 },
+  "expect": { "series": { "pool": [0, 1, 2, 3, 4, 5] } }
+}
