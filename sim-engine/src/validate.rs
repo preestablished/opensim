@@ -21,6 +21,8 @@
 //! `$ref` in the schema is an internal `#/$defs` pointer, so validation is fully
 //! offline.
 
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 use crate::error::EngineError;
@@ -89,5 +91,94 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
         Ok(())
     } else {
         Err(EngineError::Validation(violations))
+    }
+}
+
+/// Enforce that every node id is unique.
+///
+/// JSON Schema cannot express cross-element uniqueness, so a diagram with two
+/// nodes sharing an id is schema-valid. A duplicate id is nonetheless malformed:
+/// connections resolve their endpoints by id, and the engine keys node state and
+/// the recorded series by id, so a duplicate makes "which node?" ambiguous (the
+/// last-declared node silently wins). Rejecting it here closes that gap for every
+/// consumer up front. Each duplicated id is reported once.
+pub fn check_unique_node_ids(diagram: &Diagram) -> Result<(), EngineError> {
+    let mut seen = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for node in &diagram.nodes {
+        if !seen.insert(node.id()) {
+            duplicates.insert(node.id());
+        }
+    }
+
+    if duplicates.is_empty() {
+        Ok(())
+    } else {
+        Err(EngineError::Validation(
+            duplicates
+                .iter()
+                .map(|id| format!("duplicate node id '{id}'"))
+                .collect(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Node, PoolNode, Resources, SourceNode};
+
+    fn source(id: &str) -> Node {
+        Node::Source(SourceNode {
+            id: id.to_string(),
+            label: None,
+            activation_mode: crate::model::ActivationMode::Automatic,
+            show_in_chart: None,
+        })
+    }
+
+    fn pool(id: &str) -> Node {
+        Node::Pool(PoolNode {
+            id: id.to_string(),
+            label: None,
+            show_in_chart: false,
+            resources: Resources { default: 0 },
+        })
+    }
+
+    fn diagram(nodes: Vec<Node>) -> Diagram {
+        Diagram {
+            version: 1,
+            id: None,
+            name: None,
+            nodes,
+            connections: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn unique_ids_pass() {
+        assert!(check_unique_node_ids(&diagram(vec![source("a"), pool("b")])).is_ok());
+    }
+
+    #[test]
+    fn duplicate_id_is_rejected_once() {
+        let d = diagram(vec![source("a"), pool("a"), pool("a")]);
+        match check_unique_node_ids(&d) {
+            Err(EngineError::Validation(v)) => {
+                assert_eq!(v.len(), 1, "each duplicated id reported once: {v:?}");
+                assert!(v[0].contains("duplicate node id 'a'"), "got: {v:?}");
+            }
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn multiple_distinct_duplicates_each_reported() {
+        let d = diagram(vec![pool("a"), pool("a"), pool("b"), pool("b"), pool("c")]);
+        match check_unique_node_ids(&d) {
+            Err(EngineError::Validation(v)) => assert_eq!(v.len(), 2, "a and b: {v:?}"),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
     }
 }

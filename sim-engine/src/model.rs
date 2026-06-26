@@ -208,8 +208,8 @@ pub fn load(json: &str) -> Result<Diagram, EngineError> {
 ///    missing `resources`, `activationMode` on a pool, `showInChart: true` on a
 ///    source, and any unknown property).
 /// 2. **Typed deserialization** into [`Diagram`] (a second, independent guard).
-/// 3. **Referential** endpoint rules (`originId` → source, `targetId` → pool),
-///    which JSON Schema cannot express.
+/// 3. **Referential** rules JSON Schema cannot express: node ids are unique, and
+///    each connection's `originId` references a `source` and `targetId` a `pool`.
 pub fn load_value(value: serde_json::Value) -> Result<Diagram, EngineError> {
     // Layer 1: JSON Schema validation (the primary structural gate).
     validate::validate_schema(&value)?;
@@ -219,7 +219,9 @@ pub fn load_value(value: serde_json::Value) -> Result<Diagram, EngineError> {
     // schema does not cover; surface it as a parse error.
     let diagram: Diagram = serde_json::from_value(value)?;
 
-    // Layer 3: referential endpoint rules.
+    // Layer 3: referential rules. Unique ids first — endpoint resolution and the
+    // engine's id-keyed state are ambiguous if ids repeat.
+    validate::check_unique_node_ids(&diagram)?;
     validate::check_endpoints(&diagram)?;
 
     Ok(diagram)
