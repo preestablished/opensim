@@ -17,10 +17,10 @@
 //!
 //! - [`token`] — pure tokenizer over the label string.
 //! - [`ast`]   — the abstract syntax tree (one node kind in M1).
-//! - [`eval`]  — the evaluator and the public [`evaluate_flow_rate`] entry point.
-//! - [`error`] — the typed [`LabelError`] returned on any malformed input.
-//! - [`env`]   — the injected [`Environment`] (node values, diagram default die).
-//! - [`rng`]   — the injected, seedable [`Rng`] used by future randomness-bearing forms.
+//! - [`eval`]  — the evaluator and the public `evaluate_flow_rate` entry point.
+//! - [`error`] — the typed `LabelError` returned on any malformed input.
+//! - [`env`](mod@env)   — the injected `Environment` (node values, diagram default die).
+//! - [`rng`]   — the injected, seedable `Rng` used by future randomness-bearing forms.
 //!
 //! ## Public API contract (frozen)
 //!
@@ -34,7 +34,7 @@
 //!     -> Result<i64, LabelError>;
 //! ```
 //!
-//! plus the [`Environment`] and [`Rng`] traits and the [`LabelError`] error type.
+//! plus the `Environment` and `Rng` traits and the `LabelError` error type.
 //!
 //! ## Milestone 1 scope
 //!
@@ -46,7 +46,7 @@
 //! are added one form at a time. See `docs/` for the deferred-form roadmap.
 //!
 //! Evaluation is pure and deterministic. M1's single form uses neither the
-//! [`Environment`] nor the [`Rng`], so its results are seed-independent; both
+//! `Environment` nor the `Rng`, so its results are seed-independent; both
 //! interfaces still exist now so later forms slot in without an API change.
 
 // --- Module declarations -------------------------------------------------
@@ -66,7 +66,9 @@ pub mod rng;
 
 // --- Public API re-exports (frozen names for sim-engine) -----------------
 //
-// These are uncommented as each owning module lands its type/function:
+// These are uncommented as each owning module lands its type/function. Once a
+// symbol is in scope, its references in the crate docs above (currently plain
+// `code` spans, e.g. `LabelError`) can be promoted back to intra-doc links.
 //
 //   pub use error::LabelError;          // sim-expression-5b9
 //   pub use env::Environment;           // sim-expression-5qm
