@@ -1,0 +1,222 @@
+//! End-to-end tests that drive the compiled `sim-conform` binary against the
+//! committed sample data (sim-spec-huu).
+//!
+//! `sim-conform` is a binary crate, so these integration tests invoke the built
+//! executable (via `CARGO_BIN_EXE_sim-conform`) rather than calling internal
+//! modules. They exercise both subcommands on positive and negative inputs.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// Path to the built `sim-conform` binary (provided by Cargo to integration tests).
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_sim-conform")
+}
+
+/// Resolve a path relative to the `sim-spec` repo root (two levels up from the
+/// `sim-conform` crate manifest).
+fn repo(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(rel)
+}
+
+/// The committed golden fixture text, embedded so negative variants can be
+/// derived by string mutation.
+const GOLDEN: &str = include_str!("../../../fixtures/tap-and-bucket.json");
+
+fn run(args: &[&str]) -> Output {
+    Command::new(bin())
+        .args(args)
+        .output()
+        .expect("failed to run sim-conform")
+}
+
+/// Write `text` to a uniquely-named temp file and return its path.
+fn temp_fixture(tag: &str, text: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "sim-conform-huu-{}-{}.json",
+        std::process::id(),
+        tag
+    ));
+    std::fs::write(&path, text).expect("write temp fixture");
+    path
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).to_string()
+}
+
+// ============================ validate ============================
+
+#[test]
+fn validate_passes_golden_fixture() {
+    let out = run(&[
+        "validate",
+        repo("fixtures/tap-and-bucket.json").to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+}
+
+#[test]
+fn validate_passes_every_valid_sample() {
+    let dir = repo("schema/tests/valid");
+    let mut n = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map(|e| e == "json").unwrap_or(false) {
+            let out = run(&["validate", path.to_str().unwrap()]);
+            assert!(
+                out.status.success(),
+                "{} should be valid; stderr: {}",
+                path.display(),
+                stderr(&out)
+            );
+            n += 1;
+        }
+    }
+    assert!(n >= 1, "expected at least one valid sample");
+}
+
+#[test]
+fn validate_rejects_every_invalid_sample() {
+    let dir = repo("schema/tests/invalid");
+    let mut n = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map(|e| e == "json").unwrap_or(false) {
+            let out = run(&["validate", path.to_str().unwrap()]);
+            assert!(
+                !out.status.success(),
+                "{} should be rejected but validate passed",
+                path.display()
+            );
+            n += 1;
+        }
+    }
+    assert!(n >= 8, "expected the full invalid sample set, found {n}");
+}
+
+/// Each per-rule negative fixture is SCHEMA-VALID (the diagram is the golden
+/// diagram) and violates exactly one self-consistency rule, so validate reaches
+/// the rule rather than short-circuiting at schema rejection. We assert the
+/// specific rule number appears in the output.
+fn assert_rule_violation(tag: &str, fixture: &str, rule_marker: &str) {
+    let path = temp_fixture(tag, fixture);
+    let out = run(&["validate", path.to_str().unwrap()]);
+    assert!(
+        !out.status.success(),
+        "{tag}: expected failure, stderr: {}",
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains(rule_marker),
+        "{tag}: expected '{rule_marker}' in output, got: {}",
+        stderr(&out)
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn validate_rule1_key_set_mismatch() {
+    // Charted pool but no expect.series entry for it.
+    let f = GOLDEN.replace(
+        r#""series": { "pool": [0, 1, 2, 3, 4, 5] }"#,
+        r#""series": {}"#,
+    );
+    assert_rule_violation("rule1", &f, "rule 1");
+}
+
+#[test]
+fn validate_rule2_wrong_length() {
+    let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, 2, 3, 4]");
+    assert_rule_violation("rule2", &f, "rule 2");
+}
+
+#[test]
+fn validate_rule3_wrong_mode() {
+    let f = GOLDEN.replace(r#""mode": "quick""#, r#""mode": "animated""#);
+    assert_rule_violation("rule3", &f, "rule 3");
+}
+
+#[test]
+fn validate_rule4_negative_value() {
+    let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, 2, 3, 4, -5]");
+    assert_rule_violation("rule4", &f, "rule 4");
+}
+
+#[test]
+fn validate_rule5_wrong_baseline() {
+    let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[9, 1, 2, 3, 4, 5]");
+    assert_rule_violation("rule5", &f, "rule 5");
+}
+
+// ============================ conform ============================
+
+#[test]
+fn conform_passes_golden_with_reference_adapter() {
+    let out = run(&[
+        "conform",
+        repo("fixtures/tap-and-bucket.json").to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+}
+
+/// Proves the reference adapter does NOT echo `expect`: against a fixture whose
+/// expect is wrong at step 5, conform fails AND the diagnostic shows the adapter
+/// independently computed 5 (the value derived from the diagram alone).
+#[test]
+fn conform_detects_mutated_expect_and_proves_independence() {
+    let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, 2, 3, 4, 0]");
+    let path = temp_fixture("wrong-value", &f);
+    let out = run(&["conform", path.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("adapter 5 != expected 0"),
+        "expected adapter's independently-computed 5 in the diagnostic, got: {}",
+        stderr(&out)
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn conform_detects_wrong_series_length() {
+    let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, 2, 3, 4]");
+    let path = temp_fixture("wrong-length", &f);
+    let out = run(&["conform", path.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("length"), "stderr: {}", stderr(&out));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn conform_detects_extra_series_key() {
+    // expect has an extra node the adapter does not produce a series for.
+    let f = GOLDEN.replace(
+        r#""series": { "pool": [0, 1, 2, 3, 4, 5] }"#,
+        r#""series": { "pool": [0, 1, 2, 3, 4, 5], "ghost": [0, 0, 0, 0, 0, 0] }"#,
+    );
+    let path = temp_fixture("extra-key", &f);
+    let out = run(&["conform", path.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("ghost"),
+        "expected key-set mismatch on 'ghost', got: {}",
+        stderr(&out)
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn conform_detects_missing_series_key() {
+    // expect omits the charted pool the adapter does produce.
+    let f = GOLDEN.replace(
+        r#""series": { "pool": [0, 1, 2, 3, 4, 5] }"#,
+        r#""series": {}"#,
+    );
+    let path = temp_fixture("missing-key", &f);
+    let out = run(&["conform", path.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("pool"), "stderr: {}", stderr(&out));
+    let _ = std::fs::remove_file(&path);
+}
