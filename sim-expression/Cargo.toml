@@ -1,0 +1,20 @@
+[package]
+name = "sim-expression"
+version = "0.1.0"
+edition = "2021"
+description = "Label and expression engine for the node-based resource-economy simulation platform."
+license = "MIT"
+repository = "https://github.com/mattsp1290/opensim"
+publish = false
+
+# Plain Rust library. sim-engine (milestone #3) links this crate directly, so it
+# must share a runtime/ABI: keep it dependency-light and a normal rlib for now.
+# A later WASM build is intended to be additive (no crate-type/target changes are
+# made in M1 — see docs/architecture.md once it lands).
+[lib]
+# Explicit underscore crate name (the hyphenated package name is not a valid
+# Rust identifier); `path` defaults to src/lib.rs.
+name = "sim_expression"
+
+# No dependencies in M1 — the crate is std-only by design.
+[dependencies]

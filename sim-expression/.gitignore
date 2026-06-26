@@ -1,3 +1,8 @@
+# Rust build artifacts
+/target
+
+# Library crate: lock file is not committed (resolved fresh by downstream binaries)
+Cargo.lock
 
 # Beads / Dolt files (added by bd init)
 .dolt/
