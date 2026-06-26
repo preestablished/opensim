@@ -104,6 +104,32 @@ mod tests {
     }
 
     #[test]
+    fn empty_and_whitespace_input_are_errors() {
+        assert!(process("").is_err());
+        assert!(process("   \n\t ").is_err());
+    }
+
+    #[test]
+    fn missing_diagram_is_an_error() {
+        let no_diagram = r#"{ "run": { "mode": "quick", "seed": 0, "steps": 5 } }"#;
+        assert!(process(no_diagram).is_err());
+    }
+
+    #[test]
+    fn an_unexpected_expect_field_is_ignored() {
+        // The adapter never receives `expect`, but the envelope is lenient: a
+        // stray `expect` (or any extra top-level key) is ignored, not an error.
+        let with_expect = GOLDEN_INPUT.replace(
+            r#""run": { "mode": "quick", "seed": 0, "steps": 5 }"#,
+            r#""run": { "mode": "quick", "seed": 0, "steps": 5 }, "expect": { "series": { "pool": [0,1,2,3,4,5] } }"#,
+        );
+        assert_eq!(
+            process(&with_expect).unwrap(),
+            r#"{"series":{"pool":[0,1,2,3,4,5]}}"#
+        );
+    }
+
+    #[test]
     fn missing_run_block_is_an_error() {
         let no_run = r#"{ "diagram": { "version": 1, "nodes": [], "connections": [] } }"#;
         assert!(process(no_run).is_err());
