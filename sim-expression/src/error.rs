@@ -1,11 +1,15 @@
 //! Typed error model for label evaluation.
 //!
-//! [`LabelError`] is the single error type returned from evaluation. Evaluation
-//! never panics on malformed input — every bad label resolves to an
-//! `Err(LabelError)`. This type is part of the frozen public API surface that
-//! `sim-engine` links against, so its name is stable across milestones; new
-//! variants may be *added* as later grammar forms land, but existing variants
-//! are not renamed.
+//! [`LabelError`] is the single error type returned from evaluation. The
+//! no-panic guarantee — that every bad label resolves to an `Err(LabelError)`
+//! rather than a panic — is *enforced* by the tokenizer and evaluator; this
+//! module only defines the `Err` channel they return through.
+//!
+//! This type is part of the frozen public API surface that `sim-engine` links
+//! against, so its name is stable across milestones. New variants may be
+//! *added* as later grammar forms land (the enum is `#[non_exhaustive]` so that
+//! growth is non-breaking for downstream consumers), but existing variants are
+//! not renamed.
 
 use std::fmt;
 
@@ -13,9 +17,15 @@ use std::fmt;
 ///
 /// The variants cover the three failure modes the Milestone 1 surface can
 /// produce. Each carries a human-readable detail string describing the specific
-/// offending input. The set is expected to grow additively as later grammar
-/// forms are implemented.
+/// offending input.
+///
+/// The detail `String` is for display only — it is **not** a stable or
+/// machine-parseable field. Callers should match on the variant, not the text,
+/// so the wording stays free to change. The variant set is expected to grow
+/// additively as later grammar forms are implemented; the enum is
+/// `#[non_exhaustive]` so adding a variant does not break downstream `match`es.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LabelError {
     /// The label is malformed: it contains characters that do not begin any
     /// supported token, or is otherwise not a well-formed label.
@@ -78,6 +88,12 @@ mod tests {
         let err = LabelError::Parse("x".to_string());
         assert_error(&err);
         let _boxed: Box<dyn std::error::Error> = Box::new(err);
+    }
+
+    #[test]
+    fn clone_round_trips_equal() {
+        let err = LabelError::UnsupportedForm("dice form 'D6'".to_string());
+        assert_eq!(err.clone(), err);
     }
 
     #[test]
