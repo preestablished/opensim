@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A fixture file: an input diagram, run parameters, and the expected output.
@@ -37,8 +37,9 @@ pub struct Fixture {
     pub expect: Expect,
 }
 
-/// Run parameters. M1 supports only `mode == "quick"`.
-#[derive(Debug, Deserialize)]
+/// Run parameters. M1 supports only `mode == "quick"`. Serializable so the same
+/// type forms the `run` block of the engine-adapter input (see `adapter`).
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {
     pub mode: String,
