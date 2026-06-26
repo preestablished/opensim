@@ -39,7 +39,11 @@
 /// This is intentionally minimal: a single `u64` draw primitive. Later
 /// milestones add higher-level conveniences (e.g. an unbiased die roll over a
 /// face count) as methods with default implementations layered on `next_u64`,
-/// so the frozen surface grows additively without breaking implementors.
+/// so the frozen surface grows additively without breaking implementors. Any
+/// such added method that is generic over a type parameter must carry a
+/// `where Self: Sized` bound so a future `&mut dyn Rng` consumer stays valid.
+/// Thread bounds for a future parallel Monte Carlo engine (`R: Rng + Send`)
+/// belong at the driver's use-site, not as supertraits here.
 pub trait Rng {
     /// Draw the next value from the run's PRNG stream.
     ///
@@ -47,4 +51,14 @@ pub trait Rng {
     /// uniform pick, etc.) from this primitive, using rejection sampling where
     /// an unbiased bounded range is required.
     fn next_u64(&mut self) -> u64;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Compile-time guard: `Rng` must stay object-safe (dyn-compatible) so a
+    // future `&mut dyn Rng` consumer remains possible.
+    #[allow(dead_code)]
+    fn assert_object_safe(_: &mut dyn Rng) {}
 }

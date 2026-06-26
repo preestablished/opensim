@@ -18,23 +18,52 @@
 /// engine evaluates against, so that all evaluations within a step observe a
 /// consistent view.
 ///
-/// The trait is `#[non_exhaustive]`-friendly in spirit: later milestones add
-/// methods with default implementations rather than renaming these, keeping the
-/// frozen surface stable.
+/// # Additive growth
+///
+/// Later milestones extend this surface by *adding* methods (for example, the
+/// register-formula milestone binds input letters `a`/`b`/`c` to node
+/// references) rather than renaming these. To preserve dyn-compatibility for a
+/// possible future `&dyn Environment` consumer, any added method that is
+/// generic over a type parameter must carry a `where Self: Sized` bound. Thread
+/// bounds for a future parallel Monte Carlo engine (`E: Environment + Sync`)
+/// belong at the driver's use-site, not as supertraits here.
 pub trait Environment {
     /// The current value of the node identified by `id`, or `None` if no such
     /// node is in scope for this evaluation.
     ///
-    /// Node values are integer resource counts (e.g. the total held by a pool).
+    /// The value is returned at **full precision** (`f64`). Integer-valued
+    /// nodes — pools, sources, drains, converters, traders, delays, queues —
+    /// hold exact resource counts, which `f64` represents exactly within the
+    /// simulation's range. A **register**, however, may compute a non-integer
+    /// value (e.g. via `divide`, `sqrt`, `mean`); per the numeric-coercion rule
+    /// in `05-labels-and-expressions.md`, such a value is kept at full precision
+    /// here and truncated toward zero only at the point of use — for a flow-rate
+    /// label that point is [`evaluate_flow_rate`](crate::eval), which returns an
+    /// `i64`. Exposing `i64` here would truncate prematurely and diverge from
+    /// the spec for register-reference forms.
+    ///
     /// `id` is the node identifier as it appears in a label; its concrete
     /// spelling is the engine's concern, so it is passed as a string slice to
     /// keep this frozen signature independent of the engine's internal id type.
-    fn node_value(&self, id: &str) -> Option<i64>;
+    /// Unused in M1.
+    fn node_value(&self, id: &str) -> Option<f64>;
 
     /// The diagram's default die, as a face count (e.g. `Some(6)` means a bare
     /// `D` in a label rolls `1..=6`), or `None` if the diagram defines no
     /// default die.
     ///
-    /// Unused in M1; consumed by the dice forms in a later milestone.
+    /// A face count of `Some(0)` is not a valid die; the dice form added in a
+    /// later milestone rejects non-positive face counts (and a bare `D` against
+    /// a `None` default die) with a [`LabelError`](crate::error). Unused in M1.
     fn default_die(&self) -> Option<u32>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Compile-time guard: `Environment` must stay object-safe (dyn-compatible)
+    // so a future `&dyn Environment` consumer remains possible.
+    #[allow(dead_code)]
+    fn assert_object_safe(_: &dyn Environment) {}
 }
