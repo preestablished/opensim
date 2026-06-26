@@ -50,17 +50,19 @@ label string  ──tokenizer──▶  tokens  ──parser──▶  AST  ─�
               (token.rs)              (eval.rs)   (ast.rs)  (eval.rs)
 ```
 
-`token.rs`, `ast.rs`, and the `parse`/`eval` internals are `pub(crate)`
-implementation details. The only public surface is the four frozen names,
-re-exported at the crate root (see `README.md`). The value type is `i64` in M1;
-a broader value type (for the non-integer register forms) is a future additive
-change.
+The pipeline internals are non-public: `Token` and `Expr` are `pub(crate)`
+types, and `parse`/`eval` are module-private functions. The only public surface
+is the four frozen names, re-exported at the crate root (see the "Public API"
+section of `README.md`). The value type is `i64` in M1; a broader value type
+(for the non-integer register forms) is a future additive change.
 
 ## Deferred grammar forms (future milestones)
 
-These are specified in `docs/simulation/05-labels-and-expressions.md` and are
-**not** implemented yet. Each is added in a later milestone, one at a time, in
-the order `sim-engine` needs it.
+These are defined in the platform's shared label-grammar design spec
+(`05-labels-and-expressions.md` in the upstream `simulation` design docs — the
+same document the in-repo `docs/prompts/` bootstrap prompt builds against) and
+are **not** implemented yet. Each is added in a later milestone, one at a time,
+in the order `sim-engine` needs it.
 
 Resource-connection (flow-rate) forms:
 
@@ -78,9 +80,10 @@ Resource-connection (flow-rate) forms:
 
 State-connection forms (modifiers, conditions, triggers):
 
-- **Modifiers** — `+x`, `-x`, `+x%`, interval (`+xi`) and fractional (`+a/b`)
-  modifiers.
-- **Conditions** — `==x`, `!=x`, `>=x`, `<=x`, `>x`, `<x`, bare `x` (equality).
+- **Modifiers** — bare `+`/`-`, `+x`, `-x`, `+x%`, interval (`+xi`) and
+  fractional (`+a/b`) modifiers.
+- **Conditions** — `==x`, `!=x`, `>=x`, `<=x`, `>x`, `<x`, `=x`, bare `x`
+  (equality).
 - **Ranges** — `x..y` (also `x-y`).
 - **Triggers** — `*` (trigger) and `!` (reverse trigger).
 
@@ -105,8 +108,8 @@ shared corpus exists.
 
 ## Quality gates
 
-Every change must keep these green; CI
-(`.github/workflows/sim-expression-ci.yml`) enforces them on push and PR:
+Every change must keep these green; CI (`sim-expression-ci.yml`, under the
+monorepo-root `.github/workflows/`) enforces them on push and PR:
 
 ```sh
 cargo build
