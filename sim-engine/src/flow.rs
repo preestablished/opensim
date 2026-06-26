@@ -10,9 +10,8 @@
 //! signature change.
 //!
 //! A label that sim-expression cannot resolve surfaces as
-//! [`EngineError::Flow`](crate::error::EngineError::Flow) (via the
-//! `From<LabelError>` impl), never as a panic. In M1 the only failure is a parse
-//! error.
+//! [`EngineError::Flow`] (via the `From<LabelError>` impl), never as a panic. In
+//! M1 the only failure is a parse error.
 
 use sim_expression::{evaluate_flow_rate, Environment, Rng};
 
@@ -30,8 +29,8 @@ use crate::error::EngineError;
 /// any narrowing at the point of use. `env` and `rng` are forwarded verbatim to
 /// sim-expression; M1 reads neither.
 ///
-/// Returns [`EngineError::Flow`](crate::error::EngineError::Flow) if the label is
-/// not resolvable (the `?` converts the underlying `LabelError`).
+/// Returns [`EngineError::Flow`] if the label is not resolvable (the `?`
+/// converts the underlying `LabelError`).
 pub fn resolve_flow_rate(
     label: &str,
     env: &impl Environment,

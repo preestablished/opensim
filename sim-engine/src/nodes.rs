@@ -115,7 +115,7 @@ impl PoolState {
     /// Accumulates so multiple inbound deliveries within a step sum to the net
     /// inbound; because addition of non-negative units is commutative, the
     /// accumulated total is independent of the order the engine stages emissions.
-    /// Does not change [`value`](PoolState::value) until [`commit`]. The add
+    /// Does not change [`value`](PoolState::value) until [`commit`](PoolState::commit). The add
     /// saturates rather than panicking on overflow; this is not an M1 "capacity
     /// clamp" (capacity is out of scope) but plain `u64` overflow safety,
     /// unreachable for realistic M1 runs.

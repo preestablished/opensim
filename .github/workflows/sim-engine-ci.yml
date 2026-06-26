@@ -26,9 +26,9 @@
 #   become required checks, a PR touching only one leaves the others "pending";
 #   at that point drop the `paths` filter or add the "skipped job reports
 #   success" shim. No action needed for M1.
-# - A `cargo doc` broken-intra-doc-link gate (as in sim-expression-ci.yml) is
-#   tracked separately (it needs a doc-link cleanup first); see the follow-up
-#   bead.
+# - The `cargo doc` broken-intra-doc-link gate (as in sim-expression-ci.yml) is
+#   included below (RUSTDOCFLAGS=-D warnings), so a broken doc link in the
+#   documented public API fails CI.
 name: sim-engine CI
 
 on:
@@ -77,6 +77,12 @@ jobs:
       - name: Clippy (warnings are errors)
         working-directory: sim-engine
         run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Doc (broken-doc links are errors)
+        working-directory: sim-engine
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps --locked
 
       # The conformance runner lives in the sim-spec workspace; build it from
       # that workspace root so its `edition.workspace` resolves.
