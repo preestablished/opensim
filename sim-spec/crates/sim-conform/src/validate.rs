@@ -87,21 +87,26 @@ fn validate_bare_diagram(value: &Value) -> Vec<String> {
 }
 
 fn validate_fixture(value: &Value) -> Vec<String> {
-    let mut violations = Vec::new();
-
     // Layer 1: schema-validate the inner diagram.
-    if let Some(diagram) = value.get("diagram") {
-        violations.extend(schema::validate_diagram(diagram));
-    }
+    let mut violations = match value.get("diagram") {
+        Some(diagram) => schema::validate_diagram(diagram),
+        None => Vec::new(),
+    };
 
-    // Deserialize the wrapper (closed objects + typed run/expect). If this
-    // fails, the structure is unsound and the typed rules cannot run.
-    match serde_json::from_value::<Fixture>(value.clone()) {
-        Ok(fx) => {
-            violations.extend(referential_violations(&fx.diagram));
-            violations.extend(fixture_rule_violations(&fx));
+    // Only attempt the typed/referential/rule layers once the diagram is
+    // schema-sound (mirrors `validate_bare_diagram`). This avoids double-
+    // reporting one defect as both a schema and a structure error, and keeps
+    // the typed checks from running on structurally-invalid input.
+    if violations.is_empty() {
+        match serde_json::from_value::<Fixture>(value.clone()) {
+            // Deserializing the wrapper enforces the closed-object rule
+            // (deny_unknown_fields) and typed run/expect.
+            Ok(fx) => {
+                violations.extend(referential_violations(&fx.diagram));
+                violations.extend(fixture_rule_violations(&fx));
+            }
+            Err(e) => violations.push(format!("fixture structure: {e}")),
         }
-        Err(e) => violations.push(format!("fixture structure: {e}")),
     }
 
     violations
@@ -149,7 +154,10 @@ fn fixture_rule_violations(fx: &Fixture) -> Vec<String> {
         ));
     }
 
-    let expected_len = fx.run.steps as usize + 1;
+    // u64 arithmetic + comparison: a huge `steps` (run is not schema-covered)
+    // can never match a real array length, so it yields a rule-2 violation
+    // rather than overflowing.
+    let expected_len: u64 = fx.run.steps.saturating_add(1);
     let series_keys: BTreeSet<&str> = fx.expect.series.keys().map(String::as_str).collect();
     let chart_keys: BTreeSet<&str> = fx
         .diagram
@@ -175,7 +183,7 @@ fn fixture_rule_violations(fx: &Fixture) -> Vec<String> {
 
     for (node_id, arr) in &fx.expect.series {
         // Rule 2: each series length == run.steps + 1.
-        if arr.len() != expected_len {
+        if arr.len() as u64 != expected_len {
             out.push(format!(
                 "rule 2: series '{node_id}' has {} entries, expected run.steps+1 = {expected_len}",
                 arr.len()
@@ -192,10 +200,13 @@ fn fixture_rule_violations(fx: &Fixture) -> Vec<String> {
         }
 
         // Rule 5: series[node][0] equals that node's initial held-resource count.
+        // Only compares when series[0] is a valid non-negative integer (so a
+        // rule-4 failure isn't double-reported here). i128 comparison spans the
+        // full u64 baseline range without the as_i64 truncation skip.
         if let Some(node) = fx.diagram.nodes.iter().find(|n| n.id() == node_id) {
             if let Some(initial) = node.initial_count() {
-                if let Some(first) = arr.first().and_then(Value::as_i64) {
-                    if first != initial {
+                if let Some(first) = arr.first().and_then(Value::as_u64) {
+                    if i128::from(first) != i128::from(initial) {
                         out.push(format!(
                             "rule 5: series '{node_id}'[0] = {first} != initial held count {initial}"
                         ));
@@ -370,6 +381,59 @@ mod tests {
         assert_violates(&f, "fixture structure");
     }
 
+    #[test]
+    fn rule2_too_long() {
+        let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, 2, 3, 4, 5, 6]");
+        assert_violates(&f, "rule 2");
+    }
+
+    #[test]
+    fn rule4_float_with_zero_fraction() {
+        // 2.0 is a JSON float, not an integer token — must be rejected.
+        let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, 2.0, 3, 4, 5]");
+        assert_violates(&f, "rule 4");
+    }
+
+    #[test]
+    fn rule4_boolean_series_value() {
+        let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, true, 3, 4, 5]");
+        assert_violates(&f, "rule 4");
+    }
+
+    #[test]
+    fn rule4_string_series_value() {
+        let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", r#"[0, 1, "5", 3, 4, 5]"#);
+        assert_violates(&f, "rule 4");
+    }
+
+    #[test]
+    fn rule4_null_series_value() {
+        let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, null, 3, 4, 5]");
+        assert_violates(&f, "rule 4");
+    }
+
+    #[test]
+    fn behaviorally_wrong_but_wellformed_passes() {
+        // Wrong step-5 value (should be 5), but right length, baseline, and
+        // integer-ness. `validate` does NOT simulate, so this MUST pass — the
+        // behavioral check is `conform`'s job.
+        let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, 2, 3, 4, 99]");
+        assert_valid(&f);
+    }
+
+    #[test]
+    fn referential_target_must_be_pool() {
+        // Point targetId at the source (a non-pool).
+        let f = GOLDEN.replace(r#""targetId": "pool""#, r#""targetId": "src""#);
+        assert_violates(&f, "must reference a pool");
+    }
+
+    #[test]
+    fn referential_dangling_origin() {
+        let f = GOLDEN.replace(r#""originId": "src""#, r#""originId": "ghost""#);
+        assert_violates(&f, "references no node");
+    }
+
     // ---- Bare diagram (no fixture rules) ----
 
     #[test]
@@ -385,5 +449,21 @@ mod tests {
           ]
         }"#;
         assert_valid(diagram);
+    }
+
+    #[test]
+    fn bare_diagram_referential_error() {
+        // Schema-valid structure, but originId points at the pool (not a source).
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "c1", "kind": "resource", "originId": "pool", "targetId": "pool", "label": "1" }
+          ]
+        }"#;
+        assert_violates(diagram, "must reference a source");
     }
 }

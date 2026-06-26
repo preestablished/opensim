@@ -131,7 +131,15 @@ impl Node {
     pub fn initial_count(&self) -> Option<i64> {
         match self {
             Node::Source(_) => None,
-            Node::Pool(p) => Some(p.resources.values().sum()),
+            // Saturating fold never panics on overflow. (The schema admits only
+            // the single non-negative `default` key, so multi-key overflow is
+            // unreachable for schema-valid input; this is defense in depth.)
+            Node::Pool(p) => Some(
+                p.resources
+                    .values()
+                    .copied()
+                    .fold(0i64, i64::saturating_add),
+            ),
         }
     }
 }
