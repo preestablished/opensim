@@ -1,6 +1,6 @@
 {
   "name": "tap & bucket",
-  "description": "A source (rate 1, automatic) fills a pool that starts at 0; over 5 steps the pool holds 0,1,2,3,4,5. THE golden M1 reference.",
+  "description": "A source (rate 1, automatic) fills a pool that starts at 0; each executed step adds 1, so the pool's recorded value rises by 1 per step. THE golden M1 reference.",
   "diagram": {
     "version": 1,
     "name": "tap & bucket",
