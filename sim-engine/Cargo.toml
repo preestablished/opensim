@@ -1,0 +1,32 @@
+[package]
+name = "sim-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Deterministic headless simulation core for the node-based resource-economy platform."
+license = "MIT"
+repository = "https://github.com/mattsp1290/opensim"
+publish = false
+
+# Plain Rust library (the engine) plus a small adapter binary that speaks the
+# sim-spec conformance JSON-in/JSON-out contract. No WASM, no workspace at the
+# opensim root: the siblings (sim-spec, sim-expression) are standalone crates and
+# this one links sim-expression directly via a path dependency, so they share a
+# runtime/ABI. A later WASM build is intended to be additive (no crate-type/target
+# changes are made in M1).
+[lib]
+# Explicit underscore crate name (the hyphenated package name is not a valid Rust
+# identifier); `path` defaults to src/lib.rs.
+name = "sim_engine"
+
+# The conformance adapter. This name is referenced verbatim by the adapter-tests
+# bead (CARGO_BIN_EXE_sim-engine-adapter) and the CI --engine path; do NOT rename.
+[[bin]]
+name = "sim-engine-adapter"
+path = "src/bin/adapter.rs"
+
+[dependencies]
+# The label/expression engine — flow rates are resolved by calling this crate,
+# not by re-parsing labels here.
+sim-expression = { path = "../sim-expression" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

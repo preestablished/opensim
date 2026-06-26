@@ -1,3 +1,9 @@
+# Rust build artifacts
+/target
+
+# NOTE: Cargo.lock IS committed. This crate builds the `sim-engine-adapter`
+# binary and CI may build with --locked, so the lock file is tracked (unlike the
+# library-only sibling crates that gitignore it).
 
 # Beads / Dolt files (added by bd init)
 .dolt/
