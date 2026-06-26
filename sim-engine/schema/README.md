@@ -13,9 +13,11 @@ When the sim-spec contract changes, update this file in the same change.
 Verify they match:
 
 ```sh
-diff sim-engine/schema/diagram.schema.json sim-spec/schema/diagram.schema.json
+# (canonical first, then the vendored copy — same argument order as CI)
+diff -u sim-spec/schema/diagram.schema.json sim-engine/schema/diagram.schema.json
 ```
 
-A monorepo CI check enforcing this is tracked separately (see the M1 CI bead);
-until then the lockstep is honor-system, so re-run the `diff` above whenever the
-sim-spec schema is touched.
+The sim-engine CI workflow enforces this: a "Vendored schema is in lockstep with
+sim-spec" step runs the `diff` above on every push/PR (and is also triggered by a
+change to the canonical `sim-spec/schema/diagram.schema.json`), failing the build
+on any drift.
