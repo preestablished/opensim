@@ -37,10 +37,11 @@ impl<'a> SnapshotEnv<'a> {
 
 impl Environment for SnapshotEnv<'_> {
     fn node_value(&self, id: &str) -> Option<f64> {
-        // Integer node counts represent exactly in f64 within the simulation's
-        // range; the trait returns full precision (truncation happens only at
-        // the point of use, in sim-expression's evaluate_flow_rate). Unused in
-        // M1 (fixed-integer labels reference no node).
+        // Integer node counts represent exactly in f64 up to 2^53; the trait
+        // returns full precision (truncation happens only at the point of use,
+        // in sim-expression's evaluate_flow_rate). Counts above 2^53 would lose
+        // precision, but that is far outside any realistic M1 range, and this
+        // path is unused in M1 anyway (fixed-integer labels reference no node).
         self.values.get(id).map(|&v| v as f64)
     }
 

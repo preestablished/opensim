@@ -109,6 +109,24 @@ mod tests {
     }
 
     #[test]
+    fn matches_canonical_splitmix64_vector() {
+        // Known-answer vector: SplitMix64 seeded with 0 produces this exact
+        // stream. Pinning it guards against an algorithm regression and protects
+        // the cross-engine determinism property (the stream must be reproducible
+        // by any conforming engine, not merely stable within this one).
+        let mut rng = SeededRng::new(0);
+        assert_eq!(
+            draws(&mut rng, 4),
+            vec![
+                0xe220_a839_7b1d_cdaf,
+                0x6e78_9e6a_a1b9_65f4,
+                0x06c4_5d18_8009_454f,
+                0xf88b_b8a8_724c_81ec,
+            ]
+        );
+    }
+
+    #[test]
     fn usable_through_the_rng_trait_object() {
         // Confirms dyn-compatibility and that the impl is wired to the trait.
         let mut rng = SeededRng::new(7);
