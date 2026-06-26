@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn schema_rejects_unknown_node_type() {
-        let f = GOLDEN.replace(r#""type": "source""#, r#""type": "drain""#);
+        let f = GOLDEN.replace(r#""type": "source""#, r#""type": "widget""#);
         assert_violates(&f, "schema");
     }
 

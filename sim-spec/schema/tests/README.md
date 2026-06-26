@@ -15,8 +15,9 @@ checks. The defects span both layers:
   resources; a flow-rate label that is a JSON number, fractional (`"1.5"`),
   negative (`"-1"`), or has a leading zero (`"01"`); missing required fields;
   `showInChart:true` on a source; an extra resource color; a wrong `version`.
-- **Referential rejections:** a dangling `originId`/`targetId`, an `originId`
-  that is not a source, and a `targetId` that is not a pool.
+- **Referential rejections:** a dangling `originId`/`targetId`, an endpoint pair
+  outside the supported source-to-pool and pool-to-drain pairs, endpoint-sensitive
+  label errors such as source-to-pool `"all"`, and topology/cardinality errors.
 
 When the schema or its rules change, update these cases alongside a
 schema/behavior changelog entry (see `docs/contract-m1.md` scope guard).

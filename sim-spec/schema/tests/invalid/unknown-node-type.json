@@ -4,7 +4,7 @@
   "nodes": [
     {
       "id": "src",
-      "type": "drain",
+      "type": "widget",
       "label": "Tap",
       "activationMode": "automatic"
     },
