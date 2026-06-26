@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "drain showInChart true",
+  "nodes": [
+    {
+      "id": "drain",
+      "type": "drain",
+      "label": "Drain",
+      "activationMode": "automatic",
+      "showInChart": true
+    }
+  ],
+  "connections": []
+}

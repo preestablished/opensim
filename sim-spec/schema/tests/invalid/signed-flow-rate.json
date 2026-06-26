@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "signed flow rate",
+  "nodes": [
+    {
+      "id": "src",
+      "type": "source",
+      "label": "Tap",
+      "activationMode": "automatic"
+    },
+    {
+      "id": "pool",
+      "type": "pool",
+      "label": "Bucket",
+      "showInChart": true,
+      "resources": {
+        "default": 0
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "bad",
+      "kind": "resource",
+      "originId": "src",
+      "targetId": "pool",
+      "label": "+1"
+    }
+  ]
+}

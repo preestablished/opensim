@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "source to drain",
+  "nodes": [
+    {
+      "id": "src",
+      "type": "source",
+      "label": "Tap",
+      "activationMode": "automatic"
+    },
+    {
+      "id": "drain",
+      "type": "drain",
+      "label": "Drain",
+      "activationMode": "automatic"
+    }
+  ],
+  "connections": [
+    {
+      "id": "bad",
+      "kind": "resource",
+      "originId": "src",
+      "targetId": "drain",
+      "label": "1"
+    }
+  ]
+}
