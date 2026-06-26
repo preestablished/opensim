@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "drain to drain",
+  "nodes": [
+    {
+      "id": "drain_a",
+      "type": "drain",
+      "label": "Drain A",
+      "activationMode": "automatic"
+    },
+    {
+      "id": "drain_b",
+      "type": "drain",
+      "label": "Drain B",
+      "activationMode": "automatic"
+    }
+  ],
+  "connections": [
+    {
+      "id": "bad",
+      "kind": "resource",
+      "originId": "drain_a",
+      "targetId": "drain_b",
+      "label": "1"
+    }
+  ]
+}

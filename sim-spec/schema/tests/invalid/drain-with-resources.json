@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "drain with resources",
+  "nodes": [
+    {
+      "id": "drain",
+      "type": "drain",
+      "label": "Drain",
+      "activationMode": "automatic",
+      "resources": {
+        "default": 0
+      }
+    }
+  ],
+  "connections": []
+}
