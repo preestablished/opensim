@@ -93,7 +93,7 @@ fn simulate(diagram: &Diagram, steps: u64) -> Result<AdapterOutput, AdapterError
 fn is_automatic_source(node: &Node) -> bool {
     match node {
         Node::Source(s) => matches!(s.activation_mode.as_deref(), None | Some("automatic")),
-        Node::Pool(_) => false,
+        Node::Pool(_) | Node::Drain(_) => false,
     }
 }
 

@@ -69,12 +69,13 @@ pub struct Diagram {
     pub connections: Vec<Connection>,
 }
 
-/// An M1 node — a source or a pool, discriminated by `type`.
+/// An M1 node — a source, pool, or drain, discriminated by `type`.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Node {
     Source(SourceNode),
     Pool(PoolNode),
+    Drain(DrainNode),
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,8 +97,19 @@ pub struct PoolNode {
     pub resources: BTreeMap<String, i64>,
 }
 
-/// A resource connection. M1 constraint (enforced by `validate`): `origin_id`
-/// references a source and `target_id` references a pool.
+#[derive(Debug, Deserialize)]
+pub struct DrainNode {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(rename = "activationMode", default)]
+    pub activation_mode: Option<String>,
+    #[serde(rename = "showInChart", default)]
+    pub show_in_chart: bool,
+}
+
+/// A resource connection. M1 endpoint constraints (enforced by `validate`):
+/// source-to-pool and pool-to-drain only, with endpoint-sensitive label rules.
 #[derive(Debug, Deserialize)]
 pub struct Connection {
     pub id: String,
@@ -115,23 +127,24 @@ impl Node {
         match self {
             Node::Source(s) => &s.id,
             Node::Pool(p) => &p.id,
+            Node::Drain(d) => &d.id,
         }
     }
 
     /// Whether this node is recorded in the chart series. Only pools can be
-    /// charted in M1 (a source carries no value series).
+    /// charted in M1 (sources and drains carry no value series).
     pub fn show_in_chart(&self) -> bool {
         match self {
-            Node::Source(_) => false,
+            Node::Source(_) | Node::Drain(_) => false,
             Node::Pool(p) => p.show_in_chart,
         }
     }
 
     /// The node's initial held-resource count (sum of per-color `resources`),
-    /// or `None` for a source (which holds nothing).
+    /// or `None` for non-holding nodes.
     pub fn initial_count(&self) -> Option<i64> {
         match self {
-            Node::Source(_) => None,
+            Node::Source(_) | Node::Drain(_) => None,
             // Saturating fold never panics on overflow. (The schema admits only
             // the single non-negative `default` key, so multi-key overflow is
             // unreachable for schema-valid input; this is defense in depth.)

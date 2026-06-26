@@ -5,10 +5,11 @@
 //! runner carries the canonical contract and needs no schema file at runtime.
 //!
 //! The schema enforces structural well-formedness, the field/enum/`const` rules,
-//! `additionalProperties: false`, the integer-syntax string flow-rate `label`,
-//! and the `showInChart: true`-on-source rejection. The *referential* endpoint
-//! constraint (originId→source, targetId→pool by id) is not expressible in pure
-//! JSON Schema and is checked by the `validate` module instead.
+//! `additionalProperties: false`, the integer/`all` string flow-rate `label`,
+//! and the `showInChart: true`-on-source/drain rejection. The *referential*
+//! endpoint constraints (source→pool, pool→drain, and endpoint-sensitive `all`
+//! labels by id) are not expressible in pure JSON Schema and are checked by the
+//! `validate` module instead.
 
 use serde_json::Value;
 
@@ -30,4 +31,57 @@ pub fn validate_diagram(diagram: &Value) -> Vec<String> {
         .iter_errors(diagram)
         .map(|e| format!("schema: {e} (at {})", e.instance_path()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn assert_schema_valid(diagram: Value) {
+        assert_eq!(validate_diagram(&diagram), Vec::<String>::new());
+    }
+
+    fn assert_schema_invalid(diagram: Value) {
+        assert!(
+            !validate_diagram(&diagram).is_empty(),
+            "expected schema rejection"
+        );
+    }
+
+    fn valid_drain_diagram() -> Value {
+        json!({
+            "version": 1,
+            "nodes": [
+                { "id": "src", "type": "source", "activationMode": "automatic" },
+                { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 3 } },
+                { "id": "drain", "type": "drain", "activationMode": "automatic" }
+            ],
+            "connections": [
+                { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" },
+                { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "all" }
+            ]
+        })
+    }
+
+    #[test]
+    fn schema_only_accepts_drain_shape_with_all_label() {
+        assert_schema_valid(valid_drain_diagram());
+    }
+
+    #[test]
+    fn drain_rejects_resources_property() {
+        let mut diagram = valid_drain_diagram();
+        diagram["nodes"][2]["resources"] = json!({ "default": 0 });
+
+        assert_schema_invalid(diagram);
+    }
+
+    #[test]
+    fn drain_rejects_show_in_chart_true() {
+        let mut diagram = valid_drain_diagram();
+        diagram["nodes"][2]["showInChart"] = json!(true);
+
+        assert_schema_invalid(diagram);
+    }
 }
