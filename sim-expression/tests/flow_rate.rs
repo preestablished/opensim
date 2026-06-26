@@ -1,0 +1,125 @@
+//! Integration tests for the public `evaluate_flow_rate` API.
+//!
+//! These exercise the crate exactly as a downstream consumer (`sim-engine`)
+//! would: through the frozen public surface only. They cover the Milestone 1
+//! fixed-rate form over both valid and malformed input, asserting that every
+//! bad label errors cleanly with no panic.
+//!
+//! ## A note on error variants
+//!
+//! The task that requested these tests phrased some expectations as "negative
+//! ⇒ out-of-range" and "deferred form ⇒ unsupported". The implemented (and
+//! reviewed) M1 evaluator deliberately surfaces both as [`LabelError::Parse`]:
+//! the M1 tokenizer has no grammar knowledge, and the spec forbids half-parsing
+//! a deferred form just to label it. `OutOfRange` is reached only by integer
+//! overflow, and `UnsupportedForm` is reserved for later milestones. These
+//! tests assert that actual, documented behavior.
+
+use sim_expression::{evaluate_flow_rate, Environment, LabelError, Rng};
+
+/// Minimal environment: M1's fixed-integer form reads nothing from it.
+struct TestEnv;
+
+impl Environment for TestEnv {
+    fn node_value(&self, _id: &str) -> Option<f64> {
+        None
+    }
+    fn default_die(&self) -> Option<u32> {
+        None
+    }
+}
+
+/// Minimal RNG: M1 never draws from it. Counts draws so a test can assert that.
+struct CountingRng {
+    draws: u64,
+}
+
+impl Rng for CountingRng {
+    fn next_u64(&mut self) -> u64 {
+        self.draws += 1;
+        self.draws
+    }
+}
+
+/// Evaluate `label` through the public API with throwaway env/rng.
+fn eval(label: &str) -> Result<i64, LabelError> {
+    evaluate_flow_rate(label, &TestEnv, &mut CountingRng { draws: 0 })
+}
+
+#[test]
+fn valid_fixed_rates_evaluate_to_their_value() {
+    assert_eq!(eval("0"), Ok(0));
+    assert_eq!(eval("2"), Ok(2));
+    assert_eq!(eval("13"), Ok(13));
+    // Surrounding whitespace is allowed.
+    assert_eq!(eval("  13  "), Ok(13));
+}
+
+#[test]
+fn absent_empty_and_whitespace_only_default_to_one() {
+    assert_eq!(eval(""), Ok(1));
+    assert_eq!(eval("   "), Ok(1));
+    assert_eq!(eval("\t\n "), Ok(1));
+}
+
+#[test]
+fn negative_is_a_clean_parse_error() {
+    // M1 does not tokenize a sign, so "-1" is a parse error (not out-of-range).
+    assert!(matches!(eval("-1"), Err(LabelError::Parse(_))));
+}
+
+#[test]
+fn non_numeric_is_a_clean_parse_error() {
+    assert!(matches!(eval("abc"), Err(LabelError::Parse(_))));
+}
+
+#[test]
+fn trailing_garbage_and_multiple_integers_are_parse_errors() {
+    assert!(matches!(eval("2x"), Err(LabelError::Parse(_))));
+    assert!(matches!(eval("13 7"), Err(LabelError::Parse(_))));
+}
+
+#[test]
+fn deferred_forms_error_rather_than_half_evaluating() {
+    // Each deferred grammar form must error cleanly (no panic, no partial
+    // evaluation). In M1 they are generic Parse errors.
+    for label in ["D6", "20%", "1|4", "2*D3", "+2", ">=4"] {
+        let result = eval(label);
+        assert!(
+            matches!(result, Err(LabelError::Parse(_))),
+            "expected Parse error for deferred form {label:?}, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn integer_overflow_is_out_of_range() {
+    // A digit run that does not fit in i64 is the one OutOfRange case in M1.
+    assert!(matches!(
+        eval("99999999999999999999"),
+        Err(LabelError::OutOfRange(_))
+    ));
+    // The exact boundary: i64::MAX parses, one past overflows.
+    assert_eq!(eval("9223372036854775807"), Ok(i64::MAX));
+    assert!(matches!(
+        eval("9223372036854775808"),
+        Err(LabelError::OutOfRange(_))
+    ));
+}
+
+#[test]
+fn evaluation_never_draws_from_the_rng() {
+    // M1's form is seed-independent: the injected RNG is never consumed.
+    let mut rng = CountingRng { draws: 0 };
+    assert_eq!(evaluate_flow_rate("13", &TestEnv, &mut rng), Ok(13));
+    assert_eq!(evaluate_flow_rate("", &TestEnv, &mut rng), Ok(1));
+    assert_eq!(rng.draws, 0);
+}
+
+#[test]
+fn errors_are_displayable_and_implement_std_error() {
+    // A consumer can render and box any error without matching on it.
+    let err = eval("nope").unwrap_err();
+    let _: &dyn std::error::Error = &err;
+    assert!(!err.to_string().is_empty());
+}
