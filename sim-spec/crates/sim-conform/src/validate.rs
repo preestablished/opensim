@@ -534,6 +534,70 @@ mod tests {
     }
 
     #[test]
+    fn drain_to_drain_connection_is_invalid() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "drain_a", "type": "drain", "activationMode": "automatic" },
+            { "id": "drain_b", "type": "drain", "activationMode": "automatic" }
+          ],
+          "connections": [
+            { "id": "bad", "kind": "resource", "originId": "drain_a", "targetId": "drain_b", "label": "1" }
+          ]
+        }"#;
+        assert_violates(diagram, "not supported in M1");
+    }
+
+    #[test]
+    fn source_to_drain_connection_is_invalid() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "drain", "type": "drain", "activationMode": "automatic" }
+          ],
+          "connections": [
+            { "id": "bad", "kind": "resource", "originId": "src", "targetId": "drain", "label": "1" }
+          ]
+        }"#;
+        assert_violates(diagram, "not supported in M1");
+    }
+
+    #[test]
+    fn drain_with_resources_is_schema_invalid() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            {
+              "id": "drain",
+              "type": "drain",
+              "activationMode": "automatic",
+              "resources": { "default": 0 }
+            }
+          ],
+          "connections": []
+        }"#;
+        assert_violates(diagram, "schema");
+    }
+
+    #[test]
+    fn drain_show_in_chart_true_is_schema_invalid() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            {
+              "id": "drain",
+              "type": "drain",
+              "activationMode": "automatic",
+              "showInChart": true
+            }
+          ],
+          "connections": []
+        }"#;
+        assert_violates(diagram, "schema");
+    }
+
+    #[test]
     fn at_most_one_pool_to_drain_connection_per_pool() {
         let diagram = r#"{
           "version": 1,
