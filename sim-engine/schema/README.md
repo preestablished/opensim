@@ -13,7 +13,8 @@ When the sim-spec contract changes, update this file in the same change.
 Verify they match:
 
 ```sh
-diff sim-engine/schema/diagram.schema.json sim-spec/schema/diagram.schema.json
+# (canonical first, then the vendored copy — same argument order as CI)
+diff -u sim-spec/schema/diagram.schema.json sim-engine/schema/diagram.schema.json
 ```
 
 The sim-engine CI workflow enforces this: a "Vendored schema is in lockstep with
