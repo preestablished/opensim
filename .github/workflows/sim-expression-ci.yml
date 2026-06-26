@@ -1,0 +1,72 @@
+# sim-expression CI.
+#
+# On every push and pull request that touches sim-expression, this gate builds,
+# tests, and lints the label/expression engine crate. A red run BLOCKS merge:
+# - `cargo test` failing (tokenizer, evaluator, error model, or integration);
+# - `cargo fmt --check` or `cargo clippy -D warnings` failing;
+# - a broken intra-doc link in the documented frozen public API
+#   (`cargo doc` under `RUSTDOCFLAGS=-D warnings`).
+# Configure this workflow as a required status check on the protected branch to
+# enforce the block.
+#
+# Notes:
+# - This crate has NO dependencies and does not commit a Cargo.lock, so the
+#   build/test steps intentionally omit `--locked` (there is nothing to pin).
+# - The sibling `sim-spec` project has its own workflow (`ci.yml`); each is
+#   path-filtered to its own directory. If BOTH become required checks, a PR
+#   that touches only one project leaves the other "pending" — at that point
+#   drop the `paths` filter or add the standard "skipped job reports success"
+#   shim. No action needed for M1.
+name: sim-expression CI
+
+on:
+  push:
+    paths:
+      - "sim-expression/**"
+      - ".github/workflows/sim-expression-ci.yml"
+  pull_request:
+    paths:
+      - "sim-expression/**"
+      - ".github/workflows/sim-expression-ci.yml"
+
+permissions:
+  contents: read
+
+# Cancel an in-flight run when a newer commit lands on the same ref (the rapid
+# iteration branches push frequently); saves CI minutes.
+concurrency:
+  group: sim-expression-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: sim-expression
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Build
+        run: cargo build
+
+      - name: Test
+        run: cargo test
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Doc (broken-doc links are errors)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps
