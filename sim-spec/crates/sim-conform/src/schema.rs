@@ -38,9 +38,19 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn drain_shape_with_all_label_is_structurally_valid() {
-        let diagram = json!({
+    fn assert_schema_valid(diagram: Value) {
+        assert_eq!(validate_diagram(&diagram), Vec::<String>::new());
+    }
+
+    fn assert_schema_invalid(diagram: Value) {
+        assert!(
+            !validate_diagram(&diagram).is_empty(),
+            "expected schema rejection"
+        );
+    }
+
+    fn valid_drain_diagram() -> Value {
+        json!({
             "version": 1,
             "nodes": [
                 { "id": "src", "type": "source", "activationMode": "automatic" },
@@ -51,54 +61,27 @@ mod tests {
                 { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" },
                 { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "all" }
             ]
-        });
+        })
+    }
 
-        assert_eq!(validate_diagram(&diagram), Vec::<String>::new());
+    #[test]
+    fn schema_only_accepts_drain_shape_with_all_label() {
+        assert_schema_valid(valid_drain_diagram());
     }
 
     #[test]
     fn drain_rejects_resources_property() {
-        let diagram = json!({
-            "version": 1,
-            "nodes": [
-                {
-                    "id": "drain",
-                    "type": "drain",
-                    "activationMode": "automatic",
-                    "resources": { "default": 0 }
-                }
-            ],
-            "connections": []
-        });
+        let mut diagram = valid_drain_diagram();
+        diagram["nodes"][2]["resources"] = json!({ "default": 0 });
 
-        assert!(
-            validate_diagram(&diagram)
-                .iter()
-                .any(|msg| msg.contains("schema")),
-            "expected schema rejection for resources on drain"
-        );
+        assert_schema_invalid(diagram);
     }
 
     #[test]
     fn drain_rejects_show_in_chart_true() {
-        let diagram = json!({
-            "version": 1,
-            "nodes": [
-                {
-                    "id": "drain",
-                    "type": "drain",
-                    "activationMode": "automatic",
-                    "showInChart": true
-                }
-            ],
-            "connections": []
-        });
+        let mut diagram = valid_drain_diagram();
+        diagram["nodes"][2]["showInChart"] = json!(true);
 
-        assert!(
-            validate_diagram(&diagram)
-                .iter()
-                .any(|msg| msg.contains("schema")),
-            "expected schema rejection for showInChart:true on drain"
-        );
+        assert_schema_invalid(diagram);
     }
 }

@@ -7,10 +7,10 @@
 //! Layers, in order:
 //! 1. JSON Schema validation of the diagram (`schema` module) — structure,
 //!    enums, `additionalProperties: false`, the string flow-rate `label`, and
-//!    the `showInChart: true`-on-source rejection.
+//!    the `showInChart: true`-on-source/drain rejection.
 //! 2. Referential endpoint checks (not expressible in JSON Schema): every
-//!    connection's `originId` references an existing **source** and `targetId`
-//!    an existing **pool**.
+//!    connection is either source-to-pool or pool-to-drain, and `"all"` is valid
+//!    only on pool-to-drain connections.
 //! 3. Fixture self-consistency rules from `docs/fixture-format.md` (only when the
 //!    input is a fixture, not a bare diagram):
 //!    1. `expect.series` key-set equals the diagram's `showInChart` nodes exactly;
@@ -19,7 +19,7 @@
 //!    4. every series value is a non-negative integer;
 //!    5. `series[node][0]` equals that node's initial held-resource count.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -112,33 +112,52 @@ fn validate_fixture(value: &Value) -> Vec<String> {
     violations
 }
 
-/// Layer 2: connection endpoints must reference existing nodes of the right type.
+/// Layer 2: connection endpoints must reference existing nodes of a supported pair.
 fn referential_violations(diagram: &Diagram) -> Vec<String> {
     let mut out = Vec::new();
+    let mut pool_to_drain_outbound = BTreeMap::<&str, usize>::new();
+
     for c in &diagram.connections {
-        match diagram.nodes.iter().find(|n| n.id() == c.origin_id) {
-            None => out.push(format!(
+        let origin = diagram.nodes.iter().find(|n| n.id() == c.origin_id);
+        let target = diagram.nodes.iter().find(|n| n.id() == c.target_id);
+
+        match (origin, target) {
+            (None, _) => out.push(format!(
                 "connection {}: originId '{}' references no node",
                 c.id, c.origin_id
             )),
-            Some(n) if !matches!(n, Node::Source(_)) => out.push(format!(
-                "connection {}: originId '{}' must reference a source",
-                c.id, c.origin_id
-            )),
-            Some(_) => {}
-        }
-        match diagram.nodes.iter().find(|n| n.id() == c.target_id) {
-            None => out.push(format!(
+            (_, None) => out.push(format!(
                 "connection {}: targetId '{}' references no node",
                 c.id, c.target_id
             )),
-            Some(n) if !matches!(n, Node::Pool(_)) => out.push(format!(
-                "connection {}: targetId '{}' must reference a pool",
-                c.id, c.target_id
+            (Some(Node::Source(_)), Some(Node::Pool(_))) => {
+                if c.label == "all" {
+                    out.push(format!(
+                        "connection {}: label \"all\" is only valid for pool-to-drain",
+                        c.id
+                    ));
+                }
+            }
+            (Some(Node::Pool(_)), Some(Node::Drain(_))) => {
+                *pool_to_drain_outbound
+                    .entry(c.origin_id.as_str())
+                    .or_default() += 1;
+            }
+            (Some(_), Some(_)) => out.push(format!(
+                "connection {}: endpoint pair '{} -> {}' is not supported in M1",
+                c.id, c.origin_id, c.target_id
             )),
-            Some(_) => {}
         }
     }
+
+    for (pool_id, count) in pool_to_drain_outbound {
+        if count > 1 {
+            out.push(format!(
+                "pool '{pool_id}' has {count} outbound pool-to-drain resource connections; at most one is allowed"
+            ));
+        }
+    }
+
     out
 }
 
@@ -312,7 +331,7 @@ mod tests {
     fn referential_origin_must_be_source() {
         // Point originId at the pool (a non-source).
         let f = GOLDEN.replace(r#""originId": "src""#, r#""originId": "pool""#);
-        assert_violates(&f, "must reference a source");
+        assert_violates(&f, "not supported in M1");
     }
 
     #[test]
@@ -425,7 +444,7 @@ mod tests {
     fn referential_target_must_be_pool() {
         // Point targetId at the source (a non-pool).
         let f = GOLDEN.replace(r#""targetId": "pool""#, r#""targetId": "src""#);
-        assert_violates(&f, "must reference a pool");
+        assert_violates(&f, "not supported in M1");
     }
 
     #[test]
@@ -452,6 +471,23 @@ mod tests {
     }
 
     #[test]
+    fn bare_valid_bathtub_diagram() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 3 } },
+            { "id": "drain", "type": "drain", "activationMode": "automatic" }
+          ],
+          "connections": [
+            { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" },
+            { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "all" }
+          ]
+        }"#;
+        assert_valid(diagram);
+    }
+
+    #[test]
     fn bare_diagram_referential_error() {
         // Schema-valid structure, but originId points at the pool (not a source).
         let diagram = r#"{
@@ -464,6 +500,53 @@ mod tests {
             { "id": "c1", "kind": "resource", "originId": "pool", "targetId": "pool", "label": "1" }
           ]
         }"#;
-        assert_violates(diagram, "must reference a source");
+        assert_violates(diagram, "not supported in M1");
+    }
+
+    #[test]
+    fn source_to_pool_all_is_invalid() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "all" }
+          ]
+        }"#;
+        assert_violates(diagram, "only valid for pool-to-drain");
+    }
+
+    #[test]
+    fn drain_outbound_connection_is_invalid() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 3 } },
+            { "id": "drain", "type": "drain", "activationMode": "automatic" }
+          ],
+          "connections": [
+            { "id": "bad", "kind": "resource", "originId": "drain", "targetId": "pool", "label": "1" }
+          ]
+        }"#;
+        assert_violates(diagram, "not supported in M1");
+    }
+
+    #[test]
+    fn at_most_one_pool_to_drain_connection_per_pool() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 3 } },
+            { "id": "drain_a", "type": "drain", "activationMode": "automatic" },
+            { "id": "drain_b", "type": "drain", "activationMode": "automatic" }
+          ],
+          "connections": [
+            { "id": "empty_a", "kind": "resource", "originId": "pool", "targetId": "drain_a", "label": "1" },
+            { "id": "empty_b", "kind": "resource", "originId": "pool", "targetId": "drain_b", "label": "1" }
+          ]
+        }"#;
+        assert_violates(diagram, "at most one");
     }
 }
