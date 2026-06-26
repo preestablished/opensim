@@ -1,13 +1,15 @@
 //! Diagram validation: JSON Schema plus the referential endpoint rules.
 //!
-//! Two checks live here, run in order by [`crate::model::load`]:
+//! Three checks live here, run in order by [`crate::model::load`]:
 //!
 //! 1. [`validate_schema`] validates a raw `serde_json::Value` against the
 //!    vendored `schema/diagram.schema.json` (JSON Schema draft 2020-12). The
 //!    schema enforces structural well-formedness, the `const`/enum values,
 //!    `additionalProperties: false` at every level, the integer-syntax string
 //!    flow-rate `label`, and the `showInChart: true`-on-source rejection.
-//! 2. [`check_endpoints`] enforces the M1 referential constraint that pure JSON
+//! 2. [`check_unique_node_ids`] enforces that node ids are unique — JSON Schema
+//!    cannot express cross-element uniqueness.
+//! 3. [`check_endpoints`] enforces the M1 referential constraint that pure JSON
 //!    Schema cannot express: every connection's `originId` references an
 //!    existing `source` and its `targetId` an existing `pool`.
 //!
