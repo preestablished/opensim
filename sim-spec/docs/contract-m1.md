@@ -128,9 +128,11 @@ shape. Node and connection objects are held in two arrays under the fixed keys
 | `id` | no | string | Diagram id; ignored by the M1 step semantic if present. |
 | `name` | no | string | Human diagram name; ignored by the step semantic. |
 
-M1 ignores any `settings`/`position`/`flowMode`/`capacity`/editor-only fields from
-`10`; the schema does not define them and rejects them under
-`additionalProperties: false`. The complete canonical tap & bucket `diagram`
+M1 does not define the other fields from `10`
+(`settings`/`position`/`flowMode`/`capacity` and any editor-only fields); the
+schema **rejects** them under `additionalProperties: false`. (The optional
+top-level `id`/`name` above are the exception: permitted but ignored by the M1
+step semantic.) The complete canonical tap & bucket `diagram`
 object is shown in §"Canonical tap & bucket diagram" below — schema (gk5),
 fixture (5l9), and adapter (zkg) authors should treat that literal as the one
 canonical structure rather than each inventing one.
