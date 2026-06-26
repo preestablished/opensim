@@ -83,7 +83,10 @@ impl SourceState {
 /// the current step. The two are kept separate so a pool's observable
 /// [`value`](PoolState::value) does not change mid-step; staged inbound is folded
 /// in only at [`commit`](PoolState::commit).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Deliberately not `Copy`: this is mutable runtime state, and `Copy` would let
+// `let p = pool; p.commit();` silently mutate a throwaway copy instead of the
+// pool the engine is tracking.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PoolState {
     /// Current held count for the implicit `"default"` color.
     default: u64,
@@ -110,10 +113,12 @@ impl PoolState {
     /// Stage `units` of inbound resource for this step (the source's emission).
     ///
     /// Accumulates so multiple inbound deliveries within a step sum to the net
-    /// inbound. Does not change [`value`](PoolState::value) until [`commit`]. The
-    /// add saturates rather than panicking on overflow; this is not an M1
-    /// "capacity clamp" (capacity is out of scope) but plain `u64` overflow
-    /// safety, unreachable for realistic M1 runs.
+    /// inbound; because addition of non-negative units is commutative, the
+    /// accumulated total is independent of the order the engine stages emissions.
+    /// Does not change [`value`](PoolState::value) until [`commit`]. The add
+    /// saturates rather than panicking on overflow; this is not an M1 "capacity
+    /// clamp" (capacity is out of scope) but plain `u64` overflow safety,
+    /// unreachable for realistic M1 runs.
     pub fn stage_inbound(&mut self, units: u64) {
         self.staged_inbound = self.staged_inbound.saturating_add(units);
     }
@@ -211,6 +216,34 @@ mod tests {
             series.push(pool.value()); // record
         }
         assert_eq!(series, vec![0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn rate_three_from_initial_two_follows_the_rule_not_the_golden_array() {
+        // Generalize beyond tap & bucket: pool starts at 2, rate 3, four steps.
+        // Implementing the rule (not curve-fitting [0,1,2,3,4,5]) gives
+        // 2, 5, 8, 11, 14.
+        let mut pool = PoolState::new(2);
+        let source = SourceState::new();
+        let rate = 3;
+
+        let mut series = vec![pool.value()];
+        for _ in 1..=4 {
+            pool.stage_inbound(source.emit(rate));
+            pool.commit();
+            series.push(pool.value());
+        }
+        assert_eq!(series, vec![2, 5, 8, 11, 14]);
+    }
+
+    #[test]
+    fn stage_inbound_saturates_instead_of_overflowing() {
+        // Overflow safety (not an M1 capacity clamp): staging past u64::MAX
+        // saturates rather than panicking in debug builds.
+        let mut pool = PoolState::new(u64::MAX - 1);
+        pool.stage_inbound(10);
+        pool.commit();
+        assert_eq!(pool.value(), u64::MAX);
     }
 
     #[test]
