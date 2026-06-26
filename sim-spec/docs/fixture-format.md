@@ -89,13 +89,13 @@ additionally diffs the adapter output against `expect.series`.
 
 1. **Key-set = the diagram's `showInChart` nodes, exactly.** `expect.series` has
    one key per node with `showInChart: true`, and **no other keys** — no missing
-   node, no extra node. (For tap & bucket: only the pool; the `source` has no
-   series, since a `source` may not set `showInChart: true` per
-   `docs/contract-m1.md` §3.) This same key-set is what a conforming adapter must
-   emit, and `conform` compares the two key-sets strictly — any mismatch is a
-   failure. An **empty** `expect.series` (`{}`) is legal when no node sets
-   `showInChart: true`; `conform` then compares two empty key-sets and passes
-   trivially.
+   node, no extra node. In M1, only `pool` nodes may be charted. A `source` or
+   `drain` carries no held-resource value series, may not set
+   `showInChart: true`, and therefore must not appear as an `expect.series` key.
+   This same key-set is what a conforming adapter must emit, and `conform`
+   compares the two key-sets strictly — any mismatch is a failure. An **empty**
+   `expect.series` (`{}`) is legal when no node sets `showInChart: true`;
+   `conform` then compares two empty key-sets and passes trivially.
 
 2. **Each series has `N + 1` entries**, indices `0..N`, where `N = run.steps`.
    Index 0 is the step-0 baseline (initial state, no firing); indices `1..N` are
@@ -104,7 +104,8 @@ additionally diffs the adapter output against `expect.series`.
 3. **`series[node][0]` equals that node's initial held-resource count** — the
    step-0 baseline. For an M1 pool that is the sum of its `resources` counts
    (= `resources["default"]`). E.g. the tap & bucket pool starts at `0`, so
-   `series["pool"][0] == 0`.
+   `series["pool"][0] == 0`. Drains never hold resources and are never charted,
+   so this rule is evaluated only for charted pools.
 
 4. **Every series value is a non-negative integer.** Values are JSON numbers in
    integer syntax — no decimal point and no exponent, so `2` is accepted but
@@ -143,6 +144,39 @@ Checks against the rules above: `series` keys `{"pool"}` = the diagram's
 `showInChart` set `{"pool"}` ✓; the array has `5 + 1 = 6` entries ✓;
 `series["pool"][0] == 0` equals the pool's initial `resources["default"]` ✓; all
 values are non-negative integers ✓.
+
+## Worked example — a bathtub fixture with a drain
+
+This illustrates the drain/no-series rule. A source pushes `2` units into a pool
+that starts at `3`; an automatic drain pulls `"all"` from the pool's
+start-of-step snapshot for two executed steps. Only the pool is charted:
+
+```json
+{
+  "name": "bathtub all drain",
+  "description": "A source fills a pool while an automatic drain pulls the pool's full start-of-step snapshot.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "label": "Tub", "showInChart": true, "resources": { "default": 3 } },
+      { "id": "drain", "type": "drain", "label": "Drain", "activationMode": "automatic" }
+    ],
+    "connections": [
+      { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" },
+      { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "all" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 2 },
+  "expect": { "series": { "pool": [3, 2, 2] } }
+}
+```
+
+Checks against the rules above: `series` keys `{"pool"}` = the diagram's
+`showInChart` set `{"pool"}` ✓; neither `src` nor `drain` appears in
+`expect.series` ✓; the array has `2 + 1 = 3` entries ✓; `series["pool"][0] == 3`
+equals the pool's initial `resources["default"]` ✓; all values are non-negative
+integers ✓.
 
 ## Relationship to the adapter contract
 
