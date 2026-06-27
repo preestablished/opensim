@@ -42,6 +42,25 @@ fn json_files(rel_dir: &str) -> Vec<PathBuf> {
     files
 }
 
+fn committed_fixtures() -> Vec<PathBuf> {
+    let fixtures = json_files("fixtures");
+    for required in [
+        "bathtub-drain-all.json",
+        "bathtub-equilibrium.json",
+        "bathtub-growth.json",
+        "bathtub-saturation.json",
+        "tap-and-bucket.json",
+    ] {
+        assert!(
+            fixtures
+                .iter()
+                .any(|path| path.file_name().unwrap() == required),
+            "missing required fixture {required}"
+        );
+    }
+    fixtures
+}
+
 /// Write `text` to a uniquely-named temp file and return its path.
 fn temp_fixture(tag: &str, text: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -61,7 +80,7 @@ fn stderr(out: &Output) -> String {
 
 #[test]
 fn validate_passes_every_committed_fixture() {
-    let fixtures = json_files("fixtures");
+    let fixtures = committed_fixtures();
     for path in &fixtures {
         let out = run(&["validate", path.to_str().unwrap()]);
         assert!(
@@ -71,10 +90,6 @@ fn validate_passes_every_committed_fixture() {
             stderr(&out)
         );
     }
-    assert!(
-        fixtures.len() >= 5,
-        "expected tap-and-bucket plus bathtub fixtures"
-    );
 }
 
 #[test]
@@ -164,7 +179,7 @@ fn validate_rule5_wrong_baseline() {
 
 #[test]
 fn conform_passes_every_committed_fixture_with_reference_adapter() {
-    let fixtures = json_files("fixtures");
+    let fixtures = committed_fixtures();
     let fixture_args: Vec<String> = fixtures
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
