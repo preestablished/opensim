@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/mattsp1290/opensim/main/sim-spec/schema/diagram.schema.json",
   "title": "sim-spec Milestone 1 diagram",
-  "description": "Minimal diagram contract for Milestone 1: 'pool', 'source', and 'drain' nodes with resource connections and integer/all flow-rate labels. Normative companion: docs/contract-m1.md. Surface is deliberately minimal; do not pre-author other node types, label forms, colors, or connection kinds.",
+  "description": "Minimal diagram contract for Milestone 1: 'pool', 'source', 'drain', and single-input/single-output 'converter' nodes with resource connections and integer/all/dice flow-rate labels. Normative companion: docs/contract-m1.md. Surface is deliberately minimal; do not pre-author other node types, label forms, colors, or connection kinds.",
   "type": "object",
   "required": ["version", "nodes", "connections"],
   "additionalProperties": false,
@@ -35,12 +35,13 @@
   },
   "$defs": {
     "node": {
-      "description": "An M1 node is exactly one of a source, pool, or drain (discriminated by 'type').",
+      "description": "An M1 node is exactly one of a source, pool, drain, or converter (discriminated by 'type').",
       "type": "object",
       "oneOf": [
         { "$ref": "#/$defs/sourceNode" },
         { "$ref": "#/$defs/poolNode" },
-        { "$ref": "#/$defs/drainNode" }
+        { "$ref": "#/$defs/drainNode" },
+        { "$ref": "#/$defs/converterNode" }
       ]
     },
     "sourceNode": {
@@ -115,6 +116,27 @@
         }
       }
     },
+    "converterNode": {
+      "type": "object",
+      "required": ["id", "type", "activationMode"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "const": "converter" },
+        "label": {
+          "type": "string",
+          "description": "Display name (human-facing)."
+        },
+        "activationMode": {
+          "const": "automatic",
+          "description": "M1 needs only 'automatic'. A converter is automatic."
+        },
+        "showInChart": {
+          "const": false,
+          "description": "A converter carries only an internal buffer, so showInChart:true is rejected. Only false (or omission, defaulting to false) is permitted on a converter."
+        }
+      }
+    },
     "resources": {
       "type": "object",
       "required": ["default"],
@@ -137,11 +159,11 @@
         "kind": { "const": "resource" },
         "originId": {
           "type": "string",
-          "description": "Origin node id. M1 constraints: source-to-pool origins reference a 'source'; pull origins reference a 'pool'. The referential and endpoint-pair checks are enforced by the runner's 'validate' rules, not by this schema (JSON Schema cannot resolve cross-references by value)."
+          "description": "Origin node id. M1 constraints: source-to-pool origins reference a 'source'; pull origins reference a 'pool'; converter output origins reference a 'converter'. The referential and endpoint-pair checks are enforced by the runner's 'validate' rules, not by this schema (JSON Schema cannot resolve cross-references by value)."
         },
         "targetId": {
           "type": "string",
-          "description": "Target node id. M1 constraints: source-to-pool and pool-to-pool targets reference a 'pool'; pool-to-drain targets reference a 'drain'. Referential and endpoint-pair checks are enforced by 'validate', not by this schema."
+          "description": "Target node id. M1 constraints: source-to-pool, pool-to-pool, and converter-to-pool targets reference a 'pool'; pool-to-drain targets reference a 'drain'; converter inputs target a 'converter'. Referential and endpoint-pair checks are enforced by 'validate', not by this schema."
         },
         "label": { "$ref": "#/$defs/flowRateLabel" }
       }

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "conv",
+      "type": "converter",
+      "activationMode": "automatic",
+      "resources": { "default": 0 }
+    }
+  ],
+  "connections": []
+}

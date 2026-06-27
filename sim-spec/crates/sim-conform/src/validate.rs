@@ -9,8 +9,9 @@
 //!    enums, `additionalProperties: false`, the string flow-rate `label`, and
 //!    the `showInChart: true`-on-source/drain rejection.
 //! 2. Referential endpoint checks (not expressible in JSON Schema): every
-//!    connection is either source-to-pool or a pull (pool-to-drain or
-//!    pool-to-pool), and `"all"` is valid only on pull connections.
+//!    connection is source-to-pool, a pull (pool-to-drain, pool-to-pool, or
+//!    pool-to-converter), or converter-to-pool; `"all"` is valid only on drain
+//!    and pool-to-pool pull connections.
 //! 3. Fixture self-consistency rules from `docs/fixture-format.md` (only when the
 //!    input is a fixture, not a bare diagram):
 //!    1. `expect.series` / `expect.batch.series` key-set equals the diagram's
@@ -130,6 +131,8 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
     let mut out = Vec::new();
     let mut outbound_pulls = BTreeMap::<&str, usize>::new();
     let mut inbound_to_capacity_pool = BTreeMap::<&str, usize>::new();
+    let mut converter_inbound = BTreeMap::<&str, usize>::new();
+    let mut converter_outbound = BTreeMap::<&str, usize>::new();
     let mut seen_node_ids = BTreeSet::<&str>::new();
     let mut duplicate_node_ids = BTreeSet::<&str>::new();
     let mut seen_connection_ids = BTreeSet::<&str>::new();
@@ -149,6 +152,9 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                     ));
                 }
             }
+        } else if let Node::Converter(_) = node {
+            converter_inbound.insert(node.id(), 0);
+            converter_outbound.insert(node.id(), 0);
         }
     }
 
@@ -203,6 +209,30 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                         .or_default() += 1;
                 }
             }
+            (Some(Node::Pool(_)), Some(Node::Converter(_))) => {
+                if c.label == "all" {
+                    out.push(format!(
+                        "connection {}: label \"all\" is not valid on converter input",
+                        c.id
+                    ));
+                }
+                *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
+                *converter_inbound.entry(c.target_id.as_str()).or_default() += 1;
+            }
+            (Some(Node::Converter(_)), Some(Node::Pool(pool))) => {
+                if c.label == "all" {
+                    out.push(format!(
+                        "connection {}: label \"all\" is not valid on converter output",
+                        c.id
+                    ));
+                }
+                *converter_outbound.entry(c.origin_id.as_str()).or_default() += 1;
+                if pool.capacity.is_some() {
+                    *inbound_to_capacity_pool
+                        .entry(c.target_id.as_str())
+                        .or_default() += 1;
+                }
+            }
             (Some(_), Some(_)) => out.push(format!(
                 "connection {}: endpoint pair '{} -> {}' is not supported in M1",
                 c.id, c.origin_id, c.target_id
@@ -230,6 +260,22 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
         if count > 1 {
             out.push(format!(
                 "capacity pool '{pool_id}' has {count} inbound resource connections; at most one is allowed in M1"
+            ));
+        }
+    }
+
+    for (converter_id, count) in converter_inbound {
+        if count != 1 {
+            out.push(format!(
+                "converter '{converter_id}' has {count} inbound resource connections; exactly one pool-to-converter input is required"
+            ));
+        }
+    }
+
+    for (converter_id, count) in converter_outbound {
+        if count != 1 {
+            out.push(format!(
+                "converter '{converter_id}' has {count} outbound resource connections; exactly one converter-to-pool output is required"
             ));
         }
     }

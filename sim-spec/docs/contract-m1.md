@@ -20,10 +20,13 @@ pushing into `pool` nodes over `resource` connections. The Drain bathtub
 extension adds `drain` nodes reached from pools by pool-to-drain `resource`
 connections whose flow-rate label is either a non-negative integer string or the
 literal string `"all"`. The capacity/overflow extension adds pool-to-pool pull
-connections and optional pool capacity with block/drain overflow. Anything
+connections and optional pool capacity with block/drain overflow. The Converter
+extension adds a single-input/single-output `converter` that pulls from one pool,
+carries an internal buffer, and produces to one pool in the same step. Anything
 beyond that slice (other node types, label forms other than integers/`"all"`/
-dice, colors beyond the implicit default, state connections, `flowMode`) is
-**out of scope** and must not be pre-authored.
+dice, colors beyond the implicit default, state connections, `flowMode`,
+multi-input/output converters, converter charting, or `"all"` on converter
+connections) is **out of scope** and must not be pre-authored.
 
 ---
 
@@ -54,8 +57,9 @@ rule, not the rule itself — implement from the rule, do not curve-fit the arra
 
 M1 uses only the directly-observable subset of the two-phase synchronous step
 model from `02-simulation-engine.md`. M1 supports the original `source → pool`
-topology, the bathtub topology `source → pool → drain`, and pool-to-pool pull
-connections with optional capacity on pools. It still has no multi-inbound
+topology, the bathtub topology `source → pool → drain`, pool-to-pool pull
+connections with optional capacity on pools, and the single-input/single-output
+converter topology `pool → converter → pool`. It still has no multi-inbound
 capacity contention. The step model is therefore still a small snapshot/stage/
 commit subset:
 
@@ -77,16 +81,28 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    target, where `r` is the connection's evaluated flow rate (the parsed
    `label`, see §3 and §4). In M1 each source output targets a pool, and `"all"`
    is not a valid source-to-pool label.
-4. A **pull connection** is either pool-to-drain or pool-to-pool. It evaluates
-   the connection's flow-rate label against the **origin pool's start-of-step
-   snapshot**:
+4. A **pull connection** is pool-to-drain, pool-to-pool, or pool-to-converter.
+   It evaluates the connection's flow-rate label against the **origin pool's
+   start-of-step snapshot**:
    - an integer label pulls `min(r, snapshot)` units, where `r` is the parsed
      non-negative integer rate;
-   - the label `"all"` pulls the origin pool's full start-of-step snapshot.
+   - the label `"all"` pulls the origin pool's full start-of-step snapshot
+     (only valid for pool-to-drain and pool-to-pool).
    A firing **`drain`** is pull-in only and destroys what it pulls. A pool-to-pool
    pull stages accepted units into the target pool and stages the corresponding
    loss from the origin pool.
-5. A pool with no `capacity` accepts all inbound. A pool with `capacity` has
+5. A **`converter`** is automatic and has exactly one pool input and one pool
+   output. Let `q` be the evaluated input label and `p` the evaluated output
+   label. The input `q` is both the per-step pull cap and the per-conversion
+   requirement. The converter's integer buffer starts at `0` at the beginning of
+   every run and is committed state across steps. For each step, it pulls
+   `pulled = min(q, origin_pool_snapshot)` from its input pool, or `0` when
+   `q == 0`; computes `buffer_after = buffer + pulled`; computes
+   `conversions = buffer_after / q` by integer division, or `0` when `q == 0`;
+   stages `conversions * p` inbound to the output pool in the same step; and
+   commits `buffer = buffer_after - conversions * q`. Converter output obeys the
+   target pool's capacity rule below. A converter has no chartable value series.
+6. A pool with no `capacity` accepts all inbound. A pool with `capacity` has
    start-of-step free space `capacity - snapshot` clamped at zero. Inbound to
    that pool accepts `min(requested, free)`. With `overflowAction: "block"` (and
    by default when `overflowAction` is omitted), excess is refused and remains in
@@ -94,7 +110,7 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    pool-to-pool pull, the origin loses the full requested amount while the target
    gains only the accepted amount. This means a full drain-overflow target can
    keep draining its origin to zero.
-6. Commit all staged source pushes and pulls together. A **`pool`**'s value at
+7. Commit all staged source pushes and pulls together. A **`pool`**'s value at
    step `t` equals its value at `t - 1` plus accepted inbound staged this step
    minus outbound staged from that pool this step. Commit code must defensively
    clamp at zero rather than allowing a negative pool value; with the snapshot
@@ -221,6 +237,32 @@ with `run.steps = 5`:
 
 Pool series = **`[0, 2, 4, 5, 5, 5]`**.
 
+### Worked instance — converter chain
+
+A source pushes `2` raw units per step into pool `raw`. Converter `conv` consumes
+`q = 3` raw units per conversion and produces `p = 1` product unit to pool
+`product`. `run.steps = 6`.
+
+The connection order is bytewise by origin id then connection id, so
+`conv → product` sorts before `raw → conv` because `"conv" < "raw"`. Converter
+produce is still staged from the same-step pull/convert unit keyed on `conv`, not
+from whichever converter connection is visited first.
+
+| step | raw snapshot | pulled | buffer before → after commit | product produced | raw value | product value |
+|-----:|-------------:|-------:|------------------------------:|-----------------:|----------:|--------------:|
+| 0 | 0 | baseline | 0 | baseline | 0 | 0 |
+| 1 | 0 | 0 | 0 → 0 | 0 | 2 | 0 |
+| 2 | 2 | 2 | 0 → 2 | 0 | 2 | 0 |
+| 3 | 2 | 2 | 2 → 1 | 1 | 2 | 1 |
+| 4 | 2 | 2 | 1 → 0 | 1 | 2 | 2 |
+| 5 | 2 | 2 | 0 → 2 | 0 | 2 | 2 |
+| 6 | 2 | 2 | 2 → 1 | 1 | 2 | 3 |
+
+`raw` series = **`[0, 2, 2, 2, 2, 2, 2]`**; `product` series =
+**`[0, 0, 0, 1, 2, 2, 3]`**. When `q = 0`, the converter pulls `0`, performs `0`
+conversions, and does not divide by zero. When `p = 0`, conversions may consume
+buffer but stage no product.
+
 ---
 
 ## 3. Field-name table (pinned)
@@ -249,14 +291,15 @@ shape. Node and connection objects are held in two arrays under the fixed keys
 | `name` | no | string | Human diagram name; ignored by the step semantic. |
 | `defaultDie` | no | integer, minimum `1` | Diagram-level default faces used by bare dice labels such as `"D"` and `"2D"`. Required by `validate` when a dice label omits explicit faces. |
 
-**Version decision for Drain bathtub additions.** Drain nodes, pool-to-drain
-resource connections, and the `"all"` flow-rate label are additive to the
-original source-to-pool contract: existing version-1 diagrams continue to
-validate and keep the same meaning. Schema, fixture, and adapter work therefore
-updates the version-1 contract rather than introducing parallel version-2
-artifacts, and the schema continues to use `const: 1`. A future change must bump
-the version only when an existing valid diagram would be reinterpreted, rejected,
-or require migration.
+**Version decision for additive node/connection additions.** Drain nodes,
+pool-to-drain resource connections, the `"all"` flow-rate label, capacity
+fields, pool-to-pool pulls, dice labels, Multiple Run fixtures, and converter
+nodes are additive to the original source-to-pool contract: existing version-1
+diagrams continue to validate and keep the same meaning. Schema, fixture, and
+adapter work therefore updates the version-1 contract rather than introducing
+parallel version-2 artifacts, and the schema continues to use `const: 1`. A
+future change must bump the version only when an existing valid diagram would be
+reinterpreted, rejected, or require migration.
 
 M1 does not define the other fields from `10`
 (`settings`/`position`/`flowMode` and any editor-only fields); the
@@ -272,10 +315,10 @@ canonical structure rather than each inventing one.
 | Field | Required | M1 type / values | Meaning |
 |-------|:--------:|------------------|---------|
 | `id` | yes | string | Unique node id, referenced by connections. |
-| `type` | yes | `"pool"` \| `"source"` \| `"drain"` | The only three node types in M1. |
+| `type` | yes | `"pool"` \| `"source"` \| `"drain"` \| `"converter"` | The only four node types in M1. |
 | `label` | no | string | Display name (human-facing; not the flow-rate label). |
-| `activationMode` | source/drain: yes; pool: no | `"automatic"` | How a node is marked automatic. M1 needs only `"automatic"`. Meaningful only on `source` and `drain`; a `pool` omits it. |
-| `showInChart` | no | boolean | Chart-recording flag (from `08`). **Schema-owned field.** When omitted it defaults to `false` (not charted). `true` is permitted **only on `pool` nodes** in M1 — a `source` or `drain` carries no value series, so `showInChart: true` on either is rejected. |
+| `activationMode` | source/drain/converter: yes; pool: no | `"automatic"` | How a node is marked automatic. M1 needs only `"automatic"`. Meaningful only on `source`, `drain`, and `converter`; a `pool` omits it. |
+| `showInChart` | no | boolean | Chart-recording flag (from `08`). **Schema-owned field.** When omitted it defaults to `false` (not charted). `true` is permitted **only on `pool` nodes** in M1 — a `source`, `drain`, or `converter` carries no value series, so `showInChart: true` on those nodes is rejected. |
 
 ### Pool (additional field)
 
@@ -292,6 +335,17 @@ must not be charted in M1: `showInChart` may be omitted or explicitly `false`,
 but `showInChart: true` is rejected. Its only M1 behavior is to pull resources
 from a pool through an incoming `resource` connection and destroy them.
 
+### Converter (additional constraints)
+
+A `converter` has no `resources` or `capacity` fields. It carries an internal
+single-color integer buffer that starts at `0` at the start of every run and is
+not charted. `showInChart` may be omitted or explicitly `false`, but
+`showInChart: true` is rejected. This increment admits exactly one inbound
+`pool → converter` resource connection and exactly one outbound
+`converter → pool` resource connection. Multiple inputs/outputs, converter
+charting, source/drain endpoints on converters, converter-to-converter
+connections, and `"all"` on either converter connection are out of scope.
+
 > **Note on the default color id.** `10-data-model-and-persistence.md` illustrates
 > a multi-color palette whose example default color has id `"black"`. M1 does not
 > define a palette; it pins a single implicit color whose id is the literal string
@@ -304,20 +358,24 @@ from a pool through an incoming `resource` connection and destroy them.
 |-------|:--------:|------------------|---------|
 | `id` | yes | string | Unique connection id. |
 | `kind` | yes | `"resource"` | The only connection kind in M1. |
-| `originId` | yes | string | Must reference either a **`source`** for source-to-pool flow or a **`pool`** for pull flow. |
-| `targetId` | yes | string | Must reference either a **`pool`** for source-to-pool or pool-to-pool flow or a **`drain`** for pool-to-drain flow. |
+| `originId` | yes | string | Must reference either a **`source`** for source-to-pool flow, a **`pool`** for pull flow, or a **`converter`** for converter output. |
+| `targetId` | yes | string | Must reference either a **`pool`** for source-to-pool, pool-to-pool, or converter-to-pool flow; a **`drain`** for pool-to-drain flow; or a **`converter`** for pool-to-converter flow. |
 | `label` | yes | string matching the broad M1 label pattern (see below) | The flow rate, encoded as a **JSON string**. |
 
-The three valid M1 resource-connection endpoint pairs are **source-to-pool**,
-**pool-to-drain**, and **pool-to-pool**. A resource connection whose `originId`
-equals `targetId` is a rejected self-loop. The valid endpoint/label combinations
-are:
+The five valid M1 resource-connection endpoint pairs are **source-to-pool**,
+**pool-to-drain**, **pool-to-pool**, **pool-to-converter**, and
+**converter-to-pool**. A resource connection whose `originId` equals `targetId`
+is a rejected self-loop. The valid endpoint/label combinations are:
 
 - **source-to-pool:** `label` must be a non-negative integer string matching
   `^(0|[1-9][0-9]*)$` or a dice form; `"all"` is invalid on source output
   because a source has unlimited supply.
-- **pool-to-drain** and **pool-to-pool:** `label` may be either a non-negative integer string matching
-  `^(0|[1-9][0-9]*)$`, the literal string `"all"`, or a dice form.
+- **pool-to-drain** and **pool-to-pool:** `label` may be either a non-negative
+  integer string matching `^(0|[1-9][0-9]*)$`, the literal string `"all"`, or a
+  dice form.
+- **pool-to-converter** and **converter-to-pool:** `label` must be a
+  non-negative integer string matching `^(0|[1-9][0-9]*)$` or a dice form;
+  `"all"` is invalid on converter connections.
 
 For schema implementation, the copy-pasteable broad M1 label pattern is
 `^(0|[1-9][0-9]*|all|([1-9][0-9]*)?D([1-9][0-9]*)?)$`. JSON Schema owns the
@@ -325,11 +383,13 @@ closed object shapes, node type enum, connection kind, and broad label syntax.
 `validate.rs` owns the value-based checks that require resolved ids: node ids
 and connection ids must be unique, ids must exist, referenced node types must
 match one of the valid endpoint pairs, self-loops are rejected, `"all"` must be
-rejected unless the resolved endpoint pair is a pull, bare dice labels with no
-explicit faces require top-level `defaultDie`, each pool may have **at most one**
-outbound pull resource connection, each capacity pool may have **at most one**
-inbound resource connection, and initial resources must not exceed declared
-capacity.
+rejected unless the resolved endpoint pair is a drain or pool-to-pool pull, bare
+dice labels with no explicit faces require top-level `defaultDie`, each pool may
+have **at most one** outbound pull resource connection (pool-to-drain,
+pool-to-pool, or pool-to-converter), each capacity pool may have **at most one**
+inbound resource connection, each converter must have exactly one inbound
+pool-to-converter connection and exactly one outbound converter-to-pool
+connection, and initial resources must not exceed declared capacity.
 
 ### M1 topology cardinality
 
@@ -338,13 +398,17 @@ M1 accepts the following topology family:
 - one or more `source` nodes;
 - one or more `pool` nodes;
 - zero or more `drain` nodes;
-- every `resource` connection is source-to-pool, pool-to-drain, or pool-to-pool;
+- zero or more `converter` nodes;
+- every `resource` connection is source-to-pool, pool-to-drain, pool-to-pool,
+  pool-to-converter, or converter-to-pool;
 - every `source` has at least one outbound source-to-pool connection and no
   inbound resource connections;
 - every `drain` has at least one inbound pool-to-drain connection and no outbound
   resource connections;
+- every `converter` has exactly one inbound pool-to-converter connection and
+  exactly one outbound converter-to-pool connection;
 - every `pool` may have any number of inbound source-to-pool or pool-to-pool
-  connections unless it declares capacity;
+  or converter-to-pool connections unless it declares capacity;
 - every pool with `capacity` may have at most one inbound resource connection;
 - every `pool` may have at most one outbound pull connection.
 

@@ -106,12 +106,13 @@ Expected output rules:
    quick mode, and both `expect.batch.series` and `expect.batch.stats` in
    multiple mode, have one key per node with `showInChart: true`, and **no other
    keys** — no missing node, no extra node. In M1, only `pool` nodes may be
-   charted. A `source` or `drain` carries no held-resource value series, may not
-   set `showInChart: true`, and therefore must not appear as an expected-output
-   key. This same key-set is what a conforming adapter must emit for each quick
-   run, and `conform` compares key-sets strictly — any mismatch is a failure. An
-   empty expected object (`{}`) is legal when no node sets `showInChart: true`;
-   `conform` then compares empty key-sets and passes trivially.
+   charted. A `source`, `drain`, or `converter` carries no held-resource value
+   series, may not set `showInChart: true`, and therefore must not appear as an
+   expected-output key. This same key-set is what a conforming adapter must emit
+   for each quick run, and `conform` compares key-sets strictly — any mismatch is
+   a failure. An empty expected object (`{}`) is legal when no node sets
+   `showInChart: true`; `conform` then compares empty key-sets and passes
+   trivially.
 
 2. **Each quick series, each batch matrix row, and each stats array has `N + 1`
    entries**, indices `0..N`, where `N = run.steps`. Index 0 is the step-0
@@ -123,7 +124,7 @@ Expected output rules:
 3. **`series[node][0]` equals that node's initial held-resource count** — the
    step-0 baseline. For an M1 pool that is the sum of its `resources` counts
    (= `resources["default"]`). E.g. the tap & bucket pool starts at `0`, so
-   `series["pool"][0] == 0`. Drains never hold resources and are never charted,
+   `series["pool"][0] == 0`. Drains and converters never hold charted resources,
    so this rule is evaluated only for charted pools.
 
 4. **Every series, matrix, and exact stats value is a non-negative integer.**

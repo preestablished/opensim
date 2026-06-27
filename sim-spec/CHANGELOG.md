@@ -30,6 +30,28 @@ backward-compatible for existing diagrams, and note the bump in the entry.
 
 ---
 
+## [Converter increment] — 2026-06-27
+
+### Additive converter node extension (`version: 1`)
+
+- **Schema:** added `type: "converter"` nodes with required
+  `activationMode: "automatic"`, optional `label`, no `resources`/`capacity`,
+  and `showInChart` restricted to omitted/`false`. Existing version-1 diagrams
+  keep their meaning, so the schema still uses `version: 1`.
+- **Connections/validation:** added `pool → converter` and `converter → pool`
+  resource endpoint pairs. `validate` requires each converter to have exactly
+  one inbound pool input and one outbound pool output, rejects `"all"` on
+  converter connections, and counts a pool-to-converter input against the
+  existing one-outbound-pull-per-pool rule.
+- **Behavior:** converters carry a run-local integer buffer initialized to `0`.
+  Each step pulls up to the input label `q` from the origin pool snapshot, uses
+  `q` as the conversion requirement, produces `p` output units per conversion in
+  the same step, applies output pool capacity, and guards `q == 0` as no pull and
+  no conversion.
+- **Fixtures:** added converter goldens for a `3 → 1` chain that shrinks total
+  resources and for a buffer-waiting case where product appears only after
+  several accumulated pulls.
+
 ## [Milestone 1] — 2026-06-26
 
 The initial language-neutral contract: the minimal slice needed for

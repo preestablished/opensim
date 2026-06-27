@@ -98,13 +98,14 @@ pub struct Diagram {
     pub connections: Vec<Connection>,
 }
 
-/// An M1 node — a source, pool, or drain, discriminated by `type`.
+/// An M1 node, discriminated by `type`.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Node {
     Source(SourceNode),
     Pool(PoolNode),
     Drain(DrainNode),
+    Converter(ConverterNode),
 }
 
 #[derive(Debug, Deserialize)]
@@ -141,6 +142,17 @@ pub struct DrainNode {
     pub show_in_chart: bool,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ConverterNode {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(rename = "activationMode", default)]
+    pub activation_mode: Option<String>,
+    #[serde(rename = "showInChart", default)]
+    pub show_in_chart: bool,
+}
+
 /// A resource connection. M1 endpoint constraints (enforced by `validate`):
 /// source-to-pool and pull connections (pool-to-drain or pool-to-pool), with
 /// endpoint-sensitive label rules.
@@ -162,14 +174,15 @@ impl Node {
             Node::Source(s) => &s.id,
             Node::Pool(p) => &p.id,
             Node::Drain(d) => &d.id,
+            Node::Converter(c) => &c.id,
         }
     }
 
     /// Whether this node is recorded in the chart series. Only pools can be
-    /// charted in M1 (sources and drains carry no value series).
+    /// charted in M1 (sources, drains, and converters carry no value series).
     pub fn show_in_chart(&self) -> bool {
         match self {
-            Node::Source(_) | Node::Drain(_) => false,
+            Node::Source(_) | Node::Drain(_) | Node::Converter(_) => false,
             Node::Pool(p) => p.show_in_chart,
         }
     }
@@ -178,7 +191,7 @@ impl Node {
     /// or `None` for non-holding nodes.
     pub fn initial_count(&self) -> Option<i64> {
         match self {
-            Node::Source(_) | Node::Drain(_) => None,
+            Node::Source(_) | Node::Drain(_) | Node::Converter(_) => None,
             // Saturating fold never panics on overflow. (The schema admits only
             // the single non-negative `default` key, so multi-key overflow is
             // unreachable for schema-valid input; this is defense in depth.)

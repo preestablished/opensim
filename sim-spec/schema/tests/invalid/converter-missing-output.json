@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "raw", "type": "pool", "resources": { "default": 0 } },
+    { "id": "conv", "type": "converter", "activationMode": "automatic" }
+  ],
+  "connections": [
+    { "id": "raw_conv", "kind": "resource", "originId": "raw", "targetId": "conv", "label": "1" }
+  ]
+}

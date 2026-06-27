@@ -1,0 +1,25 @@
+{
+  "name": "converter chain",
+  "description": "A source feeds a raw pool, a converter consumes 3 raw for 1 product, and converter output is independent of connection visitation order.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "src", "type": "source", "label": "Raw source", "activationMode": "automatic" },
+      { "id": "raw", "type": "pool", "label": "Raw", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "conv", "type": "converter", "label": "Converter", "activationMode": "automatic" },
+      { "id": "product", "type": "pool", "label": "Product", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "source_raw", "kind": "resource", "originId": "src", "targetId": "raw", "label": "2" },
+      { "id": "raw_conv", "kind": "resource", "originId": "raw", "targetId": "conv", "label": "3" },
+      { "id": "conv_product", "kind": "resource", "originId": "conv", "targetId": "product", "label": "1" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 6 },
+  "expect": {
+    "series": {
+      "raw": [0, 2, 2, 2, 2, 2, 2],
+      "product": [0, 0, 0, 1, 2, 2, 3]
+    }
+  }
+}

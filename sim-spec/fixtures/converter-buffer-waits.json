@@ -1,0 +1,25 @@
+{
+  "name": "converter buffer waits",
+  "description": "A 1-rate source feeds a converter that requires 3 raw before producing 2 product, proving the converter buffer carries across steps.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "src", "type": "source", "label": "Raw source", "activationMode": "automatic" },
+      { "id": "raw", "type": "pool", "label": "Raw", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "conv", "type": "converter", "label": "Converter", "activationMode": "automatic" },
+      { "id": "product", "type": "pool", "label": "Product", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "source_raw", "kind": "resource", "originId": "src", "targetId": "raw", "label": "1" },
+      { "id": "raw_conv", "kind": "resource", "originId": "raw", "targetId": "conv", "label": "3" },
+      { "id": "conv_product", "kind": "resource", "originId": "conv", "targetId": "product", "label": "2" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 7 },
+  "expect": {
+    "series": {
+      "raw": [0, 1, 1, 1, 1, 1, 1, 1],
+      "product": [0, 0, 0, 0, 2, 2, 2, 4]
+    }
+  }
+}

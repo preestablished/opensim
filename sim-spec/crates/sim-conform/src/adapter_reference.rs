@@ -10,11 +10,13 @@
 //! The M1 slice it implements: step 0 records each pool's initial held count
 //! (sum of `resources`); for each executed step `t ≥ 1`, every automatic source
 //! fires and pushes its outgoing connection's integer flow-rate `r` into the
-//! target pool, and every pull connection reads from the origin pool's
-//! start-of-step snapshot. Resource labels are evaluated fresh each step. Dice
-//! labels draw from the run PRNG in the normative connection order; fixed labels
-//! and `"all"` draw nothing. Capacity limits clamp accepted inbound; drain
-//! overflow destroys excess from a pool-to-pool origin.
+//! target pool, every pull connection reads from the origin pool's
+//! start-of-step snapshot, and each converter consumes from its input pool into a
+//! carried buffer before producing to its output pool in the same step. Resource
+//! labels are evaluated fresh each step. Dice labels draw from the run PRNG in
+//! the normative connection order; fixed labels and `"all"` draw nothing.
+//! Capacity limits clamp accepted inbound; drain overflow destroys excess from a
+//! pool-to-pool origin.
 
 // Constructed by `conform` (sim-spec-kkq) for `--engine reference`; until then it
 // is only exercised by tests.
@@ -43,16 +45,23 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
     // Current held value of every pool (charted or not), id -> value.
     let mut value: BTreeMap<&str, i64> = BTreeMap::new();
     let mut pool_limits: BTreeMap<&str, PoolLimit> = BTreeMap::new();
+    let mut converter_buffer: BTreeMap<&str, i64> = BTreeMap::new();
     for node in &diagram.nodes {
-        if let Node::Pool(pool) = node {
-            value.insert(node.id(), node.initial_count().unwrap_or(0));
-            pool_limits.insert(
-                node.id(),
-                PoolLimit {
-                    capacity: pool.capacity,
-                    overflow: OverflowAction::from_option(pool.overflow_action.as_deref()),
-                },
-            );
+        match node {
+            Node::Pool(pool) => {
+                value.insert(node.id(), node.initial_count().unwrap_or(0));
+                pool_limits.insert(
+                    node.id(),
+                    PoolLimit {
+                        capacity: pool.capacity,
+                        overflow: OverflowAction::from_option(pool.overflow_action.as_deref()),
+                    },
+                );
+            }
+            Node::Converter(_) => {
+                converter_buffer.insert(node.id(), 0);
+            }
+            Node::Source(_) | Node::Drain(_) => {}
         }
     }
 
@@ -78,6 +87,8 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
         let snapshot = value.clone();
         let mut inbound: BTreeMap<&str, i64> = BTreeMap::new();
         let mut outbound: BTreeMap<&str, i64> = BTreeMap::new();
+        let mut converter_inputs: BTreeMap<&str, ConverterInput<'_>> = BTreeMap::new();
+        let mut converter_outputs: BTreeMap<&str, ConverterOutput<'_>> = BTreeMap::new();
 
         for conn in &ordered_connections {
             let origin = diagram.nodes.iter().find(|n| n.id() == conn.origin_id);
@@ -126,8 +137,59 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
                     let inbound_total = inbound.entry(conn.target_id.as_str()).or_default();
                     *inbound_total = inbound_total.saturating_add(accepted);
                 }
+                (Some(Node::Pool(_)), Some(Node::Converter(_))) => {
+                    let q = evaluate_converter_rate(&conn.label, diagram.default_die, &mut rng)?;
+                    converter_inputs.insert(
+                        conn.target_id.as_str(),
+                        ConverterInput {
+                            origin_pool: conn.origin_id.as_str(),
+                            requirement: q,
+                        },
+                    );
+                }
+                (Some(Node::Converter(_)), Some(Node::Pool(_))) => {
+                    let p = evaluate_converter_rate(&conn.label, diagram.default_die, &mut rng)?;
+                    converter_outputs.insert(
+                        conn.origin_id.as_str(),
+                        ConverterOutput {
+                            target_pool: conn.target_id.as_str(),
+                            produced_per_conversion: p,
+                        },
+                    );
+                }
                 _ => {}
             }
+        }
+
+        for (converter_id, buffer) in converter_buffer.iter_mut() {
+            let (Some(input), Some(output)) = (
+                converter_inputs.get(converter_id),
+                converter_outputs.get(converter_id),
+            ) else {
+                continue;
+            };
+
+            let available = snapshot.get(input.origin_pool).copied().unwrap_or(0);
+            let pulled = if input.requirement == 0 {
+                0
+            } else {
+                input.requirement.min(available)
+            };
+            let buffer_after = buffer.saturating_add(pulled);
+            let conversions = if input.requirement == 0 {
+                0
+            } else {
+                buffer_after / input.requirement
+            };
+            let produced = conversions.saturating_mul(output.produced_per_conversion);
+            let accepted =
+                accepted_by_target(output.target_pool, produced, &snapshot, &pool_limits);
+
+            let outbound_total = outbound.entry(input.origin_pool).or_default();
+            *outbound_total = outbound_total.saturating_add(pulled);
+            let inbound_total = inbound.entry(output.target_pool).or_default();
+            *inbound_total = inbound_total.saturating_add(accepted);
+            *buffer = buffer_after.saturating_sub(conversions.saturating_mul(input.requirement));
         }
 
         for (pool_id, current) in value.iter_mut() {
@@ -156,6 +218,18 @@ struct PoolLimit {
 enum OverflowAction {
     Block,
     Drain,
+}
+
+#[derive(Clone, Copy)]
+struct ConverterInput<'a> {
+    origin_pool: &'a str,
+    requirement: i64,
+}
+
+#[derive(Clone, Copy)]
+struct ConverterOutput<'a> {
+    target_pool: &'a str,
+    produced_per_conversion: i64,
 }
 
 impl OverflowAction {
@@ -196,7 +270,7 @@ fn accepted_by_target(
 fn is_automatic_source(node: &Node) -> bool {
     match node {
         Node::Source(s) => matches!(s.activation_mode.as_deref(), None | Some("automatic")),
-        Node::Pool(_) | Node::Drain(_) => false,
+        Node::Pool(_) | Node::Drain(_) | Node::Converter(_) => false,
     }
 }
 
@@ -212,7 +286,7 @@ enum PullRate {
 fn is_automatic_drain(node: &Node) -> bool {
     match node {
         Node::Drain(d) => matches!(d.activation_mode.as_deref(), None | Some("automatic")),
-        Node::Source(_) | Node::Pool(_) => false,
+        Node::Source(_) | Node::Pool(_) | Node::Converter(_) => false,
     }
 }
 
@@ -258,6 +332,20 @@ fn evaluate_push_rate(
         dice.roll(rng)
     } else {
         parse_integer_rate(label)
+    }
+}
+
+fn evaluate_converter_rate(
+    label: &str,
+    default_die: Option<i64>,
+    rng: &mut SplitMix64,
+) -> Result<i64, AdapterError> {
+    if label == "all" {
+        Err(AdapterError::Protocol(
+            "reference adapter: label \"all\" is invalid on converter connections".to_string(),
+        ))
+    } else {
+        evaluate_push_rate(label, default_die, rng)
     }
 }
 
@@ -482,6 +570,27 @@ mod tests {
             ],
             "connections": [
                 { "id": "pull", "kind": "resource", "originId": "pool_a", "targetId": "pool_b", "label": label }
+            ]
+        })
+    }
+
+    fn converter_chain(
+        source_rate: &str,
+        input_rate: &str,
+        output_rate: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "src", "type": "source", "activationMode": "automatic" },
+                { "id": "raw", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+                { "id": "conv", "type": "converter", "activationMode": "automatic" },
+                { "id": "product", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+            ],
+            "connections": [
+                { "id": "source_raw", "kind": "resource", "originId": "src", "targetId": "raw", "label": source_rate },
+                { "id": "raw_conv", "kind": "resource", "originId": "raw", "targetId": "conv", "label": input_rate },
+                { "id": "conv_product", "kind": "resource", "originId": "conv", "targetId": "product", "label": output_rate }
             ]
         })
     }
@@ -743,6 +852,33 @@ mod tests {
         diagram["nodes"][1]["capacity"] = serde_json::json!(5);
         let out = ReferenceAdapter.run(&input(diagram, 5)).unwrap();
         assert_eq!(out.series["pool"], vec![0, 2, 4, 5, 5, 5]);
+    }
+
+    #[test]
+    fn converter_chain_is_independent_of_connection_visit_order() {
+        let out = ReferenceAdapter
+            .run(&input(converter_chain("2", "3", "1"), 6))
+            .unwrap();
+        assert_eq!(out.series["raw"], vec![0, 2, 2, 2, 2, 2, 2]);
+        assert_eq!(out.series["product"], vec![0, 0, 0, 1, 2, 2, 3]);
+    }
+
+    #[test]
+    fn converter_buffer_waits_across_steps() {
+        let out = ReferenceAdapter
+            .run(&input(converter_chain("1", "3", "2"), 7))
+            .unwrap();
+        assert_eq!(out.series["raw"], vec![0, 1, 1, 1, 1, 1, 1, 1]);
+        assert_eq!(out.series["product"], vec![0, 0, 0, 0, 2, 2, 2, 4]);
+    }
+
+    #[test]
+    fn converter_zero_input_rate_does_not_divide_by_zero() {
+        let out = ReferenceAdapter
+            .run(&input(converter_chain("2", "0", "5"), 3))
+            .unwrap();
+        assert_eq!(out.series["raw"], vec![0, 2, 4, 6]);
+        assert_eq!(out.series["product"], vec![0, 0, 0, 0]);
     }
 
     #[test]
