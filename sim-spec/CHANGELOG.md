@@ -35,6 +35,22 @@ backward-compatible for existing diagrams, and note the bump in the entry.
 The initial language-neutral contract: the minimal slice needed for
 `source → pool` and bathtub-style `source → pool → drain` resource economies.
 
+### Additive Multiple Run fixture/conformance extension (`version: 1`)
+
+- **Fixture format:** `run.mode` now accepts `"multiple"` in addition to
+  `"quick"`. Multiple fixtures require `run.iterations >= 1`, use `run.seed` as
+  the base seed, and carry `expect.batch` instead of `expect.series`.
+- **Seed derivation:** Multiple Run derives per-iteration quick-run seeds with a
+  SplitMix64 generator seeded by `run.seed`; base seed `0` yields the same first
+  four values as the §4 seed-0 known-answer vector.
+- **Batch conformance:** `conform` keeps the frozen adapter boundary quick-only,
+  drives the adapter once per derived seed, and exactly diffs the integer batch
+  matrix plus per-step integer `min`/`max`/`sum`.
+- **Fixtures:** new `monte-carlo-fixed-rate.json` and
+  `monte-carlo-d6-source.json` goldens pin seed-independent fixed-rate batches
+  and a D6 widening-band batch. No diagram schema/version change; `version`
+  remains `1`.
+
 ### Additive dice/determinism extension (`version: 1`)
 
 - **Dice labels:** `label` now also accepts `D`, `Dx`, `yD`, and `yDx` forms
@@ -104,11 +120,12 @@ The initial language-neutral contract: the minimal slice needed for
 
 ### Fixtures & format (`docs/fixture-format.md`, `fixtures/`)
 
-- The fixture format: `{ name, description, diagram, run: { mode, seed, steps },
-  expect: { series: { <nodeId>: number[] } } }`, with closed objects and the
-  self-consistency rules (`expect.series` keyed by exactly the `showInChart`
-  nodes; length `N + 1`; baseline equals the node's initial count; non-negative
-  integer values; `mode == "quick"`).
+- The fixture format: `{ name, description, diagram, run, expect }`, with closed
+  objects. Quick fixtures use `expect.series`; Multiple Run fixtures use
+  `expect.batch` with a matrix and exact integer stats. Self-consistency rules
+  require expected keys to match the `showInChart` nodes exactly, series rows to
+  have length `N + 1`, baselines to equal initial counts, and expected values to
+  be non-negative integers.
 - **`fixtures/tap-and-bucket.json`** — the golden reference: a `source` (rate
   `1`, automatic) filling a `pool` from `0` over `5` steps, pool series
   **`[0, 1, 2, 3, 4, 5]`**. This exact array is normative.
@@ -121,13 +138,17 @@ The initial language-neutral contract: the minimal slice needed for
   capacity block (`A [10, 7, 7, 7]`, `B [0, 3, 3, 3]`), capacity drain
   (`A [10, 5, 0, 0]`, `B [0, 3, 3, 3]`), and source capacity saturation
   (`[0, 2, 4, 5, 5, 5]`).
+- **Multiple Run fixtures** pin the additive Monte Carlo contract: fixed-rate
+  batches are row-identical and seed-independent; D6 batches derive per-iteration
+  seeds from the base seed and exactly compare the matrix plus integer stats.
 
 ### Runner (`crates/sim-conform`)
 
 - `validate` (schema + referential + fixture self-consistency, no simulation) and
   `conform` (drive an engine adapter, exact key-set-strict diff against
-  `expect.series`).
-- The **engine-adapter JSON boundary** is frozen: input `{ diagram, run }` (never
-  `expect`); output `{ series: { <nodeId>: number[] } }` keyed by the
-  `showInChart` nodes, `N + 1` entries each. A built-in reference adapter computes
-  the series independently from the diagram.
+  `expect.series` or `expect.batch`).
+- The **engine-adapter JSON boundary** is frozen: input `{ diagram, run }` with
+  `run.mode == "quick"` (never `expect`); output
+  `{ series: { <nodeId>: number[] } }` keyed by the `showInChart` nodes, `N + 1`
+  entries each. A built-in reference adapter computes the series independently
+  from the diagram. Multiple Run is driven by the runner above this boundary.

@@ -1,0 +1,35 @@
+{
+  "name": "monte carlo D6 source",
+  "description": "A multiple run with a D6 source; per-iteration seeds produce a widening cumulative distribution band.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "src", "type": "source", "label": "Die", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "label": "Pool", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "roll", "kind": "resource", "originId": "src", "targetId": "pool", "label": "D6" }
+    ]
+  },
+  "run": { "mode": "multiple", "seed": 0, "steps": 4, "iterations": 4 },
+  "expect": {
+    "batch": {
+      "iterations": 4,
+      "series": {
+        "pool": [
+          [0, 4, 7, 13, 14],
+          [0, 3, 4, 7, 10],
+          [0, 3, 8, 10, 16],
+          [0, 5, 9, 11, 15]
+        ]
+      },
+      "stats": {
+        "pool": {
+          "min": [0, 3, 4, 7, 10],
+          "max": [0, 5, 9, 13, 16],
+          "sum": [0, 15, 28, 41, 55]
+        }
+      }
+    }
+  }
+}

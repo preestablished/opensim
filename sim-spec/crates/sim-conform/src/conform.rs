@@ -1,11 +1,11 @@
 //! `conform` subcommand: run fixtures through an engine adapter and diff the
-//! actual per-step series against each fixture's `expect.series`.
+//! actual per-step series or multiple-run batch against the fixture's `expect`.
 //!
-//! The diff is **exact** (no tolerance) and **key-set-strict** (`docs/contract-m1.md`
-//! §5): the adapter's series key-set must equal `expect.series`'s key-set, and
-//! every array must match element-for-element. Any extra/missing nodeId, any
-//! differing value, or any length difference is a conformance failure
-//! (non-zero exit).
+//! The diff is **exact** (no tolerance) and **key-set-strict**
+//! (`docs/contract-m1.md` §5): quick fixtures compare adapter series against
+//! `expect.series`; multiple fixtures compare the collected matrix and exact
+//! integer stats against `expect.batch`. Any extra/missing nodeId, differing
+//! value, or length difference is a conformance failure (non-zero exit).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::adapter::{Adapter, AdapterInput, SubprocessAdapter};
 use crate::adapter_reference::ReferenceAdapter;
-use crate::fixture::Run;
+use crate::fixture::{Batch, BatchStats, Run};
 
 /// Run each fixture in `fixtures` through `engine` and diff. Prints per-fixture
 /// results and returns a non-zero exit code if any fixture fails to conform (or
@@ -74,9 +74,9 @@ fn evaluate_path(path: &Path, adapter: &dyn Adapter) -> Result<Vec<String>, Stri
     evaluate(&text, adapter)
 }
 
-/// Drive `adapter` with the fixture's diagram+run and diff the result against the
-/// fixture's `expect.series`. `Err` is an operational failure (bad fixture, or
-/// the adapter itself errored); `Ok(diffs)` is the conformance result (empty ==
+/// Drive `adapter` with the fixture's diagram+run and diff the result against
+/// the fixture's `expect`. `Err` is an operational failure (bad fixture, or the
+/// adapter itself errored); `Ok(diffs)` is the conformance result (empty ==
 /// conforms).
 fn evaluate(text: &str, adapter: &dyn Adapter) -> Result<Vec<String>, String> {
     let value: Value = serde_json::from_str(text).map_err(|e| format!("invalid JSON: {e}"))?;
@@ -90,20 +90,115 @@ fn evaluate(text: &str, adapter: &dyn Adapter) -> Result<Vec<String>, String> {
         .cloned()
         .ok_or_else(|| "fixture missing 'run'".to_string())?;
     let run: Run = serde_json::from_value(run_value).map_err(|e| format!("invalid 'run': {e}"))?;
-    let expect_series_value = value
-        .get("expect")
-        .and_then(|e| e.get("series"))
-        .cloned()
-        .ok_or_else(|| "fixture missing 'expect.series'".to_string())?;
-    let expect_series: BTreeMap<String, Vec<Value>> =
-        serde_json::from_value(expect_series_value)
-            .map_err(|e| format!("invalid 'expect.series': {e}"))?;
 
-    // The adapter receives diagram+run verbatim and never `expect`.
-    let input = AdapterInput { diagram, run };
-    let output = adapter.run(&input).map_err(|e| e.to_string())?;
+    match run.mode.as_str() {
+        "quick" => {
+            let expect_series_value = value
+                .get("expect")
+                .and_then(|e| e.get("series"))
+                .cloned()
+                .ok_or_else(|| "fixture missing 'expect.series'".to_string())?;
+            let expect_series: BTreeMap<String, Vec<Value>> =
+                serde_json::from_value(expect_series_value)
+                    .map_err(|e| format!("invalid 'expect.series': {e}"))?;
 
-    Ok(diff_series(&output.series, &expect_series))
+            // The adapter receives diagram+run verbatim and never `expect`.
+            let input = AdapterInput { diagram, run };
+            let output = adapter.run(&input).map_err(|e| e.to_string())?;
+
+            Ok(diff_series(&output.series, &expect_series))
+        }
+        "multiple" => {
+            let expect_batch_value = value
+                .get("expect")
+                .and_then(|e| e.get("batch"))
+                .cloned()
+                .ok_or_else(|| "fixture missing 'expect.batch'".to_string())?;
+            let expect_batch: Batch = serde_json::from_value(expect_batch_value)
+                .map_err(|e| format!("invalid 'expect.batch': {e}"))?;
+            let actual_batch = run_batch(adapter, diagram, &run)?;
+            Ok(diff_batch(&actual_batch, &expect_batch))
+        }
+        other => Err(format!("unsupported run.mode '{other}'")),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ActualBatch {
+    iterations: u64,
+    series: BTreeMap<String, Vec<Vec<i64>>>,
+    stats: BTreeMap<String, ActualBatchStats>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ActualBatchStats {
+    min: Vec<i64>,
+    max: Vec<i64>,
+    sum: Vec<i64>,
+}
+
+fn run_batch(adapter: &dyn Adapter, diagram: Value, run: &Run) -> Result<ActualBatch, String> {
+    let iterations = run
+        .iterations
+        .ok_or_else(|| "multiple run missing 'iterations'".to_string())?;
+    if iterations == 0 {
+        return Err("multiple run requires iterations >= 1".to_string());
+    }
+
+    let mut batch_series = BTreeMap::<String, Vec<Vec<i64>>>::new();
+    let mut seed_gen = SplitMix64::new(run.seed);
+
+    for _ in 0..iterations {
+        let seed = seed_gen.next_u64();
+        let quick_run = Run {
+            mode: "quick".to_string(),
+            seed,
+            steps: run.steps,
+            iterations: None,
+        };
+        let input = AdapterInput {
+            diagram: diagram.clone(),
+            run: quick_run,
+        };
+        let output = adapter.run(&input).map_err(|e| e.to_string())?;
+        for (node_id, series) in output.series {
+            batch_series.entry(node_id).or_default().push(series);
+        }
+    }
+
+    let mut stats = BTreeMap::new();
+    for (node_id, matrix) in &batch_series {
+        let step_count = matrix.first().map(Vec::len).unwrap_or(0);
+        let mut min = Vec::with_capacity(step_count);
+        let mut max = Vec::with_capacity(step_count);
+        let mut sum = Vec::with_capacity(step_count);
+
+        for t in 0..step_count {
+            let mut values = matrix.iter().filter_map(|row| row.get(t).copied());
+            let Some(first) = values.next() else {
+                continue;
+            };
+            let mut step_min = first;
+            let mut step_max = first;
+            let mut step_sum = first;
+            for value in values {
+                step_min = step_min.min(value);
+                step_max = step_max.max(value);
+                step_sum = step_sum.saturating_add(value);
+            }
+            min.push(step_min);
+            max.push(step_max);
+            sum.push(step_sum);
+        }
+
+        stats.insert(node_id.clone(), ActualBatchStats { min, max, sum });
+    }
+
+    Ok(ActualBatch {
+        iterations,
+        series: batch_series,
+        stats,
+    })
 }
 
 /// Compute the exact, key-set-strict diff of the adapter's `actual` series
@@ -159,6 +254,145 @@ fn diff_series(
     }
 
     out
+}
+
+fn diff_batch(actual: &ActualBatch, expect: &Batch) -> Vec<String> {
+    let mut out = Vec::new();
+
+    if actual.iterations != expect.iterations {
+        out.push(format!(
+            "batch iterations: adapter {} != expected {}",
+            actual.iterations, expect.iterations
+        ));
+    }
+
+    out.extend(diff_matrix(&actual.series, &expect.series));
+    out.extend(diff_stats(&actual.stats, &expect.stats));
+    out
+}
+
+fn diff_matrix(
+    actual: &BTreeMap<String, Vec<Vec<i64>>>,
+    expect: &BTreeMap<String, Vec<Vec<Value>>>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let actual_keys: BTreeSet<&str> = actual.keys().map(String::as_str).collect();
+    let expect_keys: BTreeSet<&str> = expect.keys().map(String::as_str).collect();
+
+    for missing in expect_keys.difference(&actual_keys) {
+        out.push(format!(
+            "adapter produced no batch series for expected node '{missing}'"
+        ));
+    }
+    for extra in actual_keys.difference(&expect_keys) {
+        out.push(format!(
+            "adapter produced unexpected batch series for node '{extra}'"
+        ));
+    }
+
+    for key in actual_keys.intersection(&expect_keys) {
+        let a_rows = &actual[*key];
+        let e_rows = &expect[*key];
+        if a_rows.len() != e_rows.len() {
+            out.push(format!(
+                "batch series '{key}': adapter row count {} != expected row count {}",
+                a_rows.len(),
+                e_rows.len()
+            ));
+            continue;
+        }
+        for (row_index, (a, e)) in a_rows.iter().zip(e_rows.iter()).enumerate() {
+            out.extend(diff_value_array(
+                &format!("batch series '{key}'[{row_index}]"),
+                a,
+                e,
+            ));
+        }
+    }
+
+    out
+}
+
+fn diff_stats(
+    actual: &BTreeMap<String, ActualBatchStats>,
+    expect: &BTreeMap<String, BatchStats>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let actual_keys: BTreeSet<&str> = actual.keys().map(String::as_str).collect();
+    let expect_keys: BTreeSet<&str> = expect.keys().map(String::as_str).collect();
+
+    for missing in expect_keys.difference(&actual_keys) {
+        out.push(format!(
+            "adapter produced no batch stats for expected node '{missing}'"
+        ));
+    }
+    for extra in actual_keys.difference(&expect_keys) {
+        out.push(format!(
+            "adapter produced unexpected batch stats for node '{extra}'"
+        ));
+    }
+
+    for key in actual_keys.intersection(&expect_keys) {
+        let a = &actual[*key];
+        let e = &expect[*key];
+        out.extend(diff_value_array(
+            &format!("batch stats '{key}.min'"),
+            &a.min,
+            &e.min,
+        ));
+        out.extend(diff_value_array(
+            &format!("batch stats '{key}.max'"),
+            &a.max,
+            &e.max,
+        ));
+        out.extend(diff_value_array(
+            &format!("batch stats '{key}.sum'"),
+            &a.sum,
+            &e.sum,
+        ));
+    }
+
+    out
+}
+
+fn diff_value_array(label: &str, actual: &[i64], expect: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    if actual.len() != expect.len() {
+        out.push(format!(
+            "{label}: adapter length {} != expected length {}",
+            actual.len(),
+            expect.len()
+        ));
+        return out;
+    }
+    for (i, (av, ev)) in actual.iter().zip(expect.iter()).enumerate() {
+        match ev.as_i64() {
+            Some(e) if e == *av => {}
+            Some(e) => out.push(format!("{label}[{i}]: adapter {av} != expected {e}")),
+            None => out.push(format!(
+                "{label}[{i}]: expected value {ev} is not an integer (adapter produced {av})"
+            )),
+        }
+    }
+    out
+}
+
+struct SplitMix64 {
+    state: u64,
+}
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
+    }
 }
 
 #[cfg(test)]

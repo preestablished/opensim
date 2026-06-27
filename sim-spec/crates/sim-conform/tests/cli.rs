@@ -24,6 +24,7 @@ fn repo(rel: &str) -> PathBuf {
 /// The committed golden fixture text, embedded so negative variants can be
 /// derived by string mutation.
 const GOLDEN: &str = include_str!("../../../fixtures/tap-and-bucket.json");
+const MULTIPLE_FIXED: &str = include_str!("../../../fixtures/monte-carlo-fixed-rate.json");
 
 fn run(args: &[&str]) -> Output {
     Command::new(bin())
@@ -56,6 +57,8 @@ fn committed_fixtures() -> Vec<PathBuf> {
         "dice-d6-source.json",
         "dice-draw-order-mixed.json",
         "dice-draw-order-two-pools.json",
+        "monte-carlo-d6-source.json",
+        "monte-carlo-fixed-rate.json",
         "pool-to-pool-transfer.json",
         "source-capacity-saturation.json",
         "tap-and-bucket.json",
@@ -151,6 +154,12 @@ fn assert_rule_violation(tag: &str, fixture: &str, rule_marker: &str) {
     let _ = std::fs::remove_file(&path);
 }
 
+fn mutate_json(text: &str, f: impl FnOnce(&mut serde_json::Value)) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(text).expect("valid fixture JSON");
+    f(&mut value);
+    serde_json::to_string_pretty(&value).expect("serialize mutated fixture")
+}
+
 #[test]
 fn validate_rule1_key_set_mismatch() {
     // Charted pool but no expect.series entry for it.
@@ -183,6 +192,71 @@ fn validate_rule4_negative_value() {
 fn validate_rule5_wrong_baseline() {
     let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[9, 1, 2, 3, 4, 5]");
     assert_rule_violation("rule5", &f, "rule 5");
+}
+
+#[test]
+fn validate_multiple_missing_iterations() {
+    let f = mutate_json(MULTIPLE_FIXED, |v| {
+        v["run"].as_object_mut().unwrap().remove("iterations");
+    });
+    assert_rule_violation("multiple-missing-iterations", &f, "iterations is required");
+}
+
+#[test]
+fn validate_quick_forbids_iterations() {
+    let f = mutate_json(GOLDEN, |v| {
+        v["run"]["iterations"] = serde_json::json!(4);
+    });
+    assert_rule_violation("quick-forbids-iterations", &f, "iterations is forbidden");
+}
+
+#[test]
+fn validate_multiple_requires_batch_not_series() {
+    let f = mutate_json(MULTIPLE_FIXED, |v| {
+        v["expect"] = serde_json::json!({ "series": { "pool": [0, 2, 4, 6] } });
+    });
+    assert_rule_violation("multiple-requires-batch", &f, "expect.batch is required");
+}
+
+#[test]
+fn validate_quick_requires_series_not_batch() {
+    let f = mutate_json(GOLDEN, |v| {
+        v["expect"] = serde_json::json!({
+            "batch": {
+                "iterations": 1,
+                "series": { "pool": [[0, 1, 2, 3, 4, 5]] },
+                "stats": { "pool": { "min": [0, 1, 2, 3, 4, 5], "max": [0, 1, 2, 3, 4, 5], "sum": [0, 1, 2, 3, 4, 5] } }
+            }
+        });
+    });
+    assert_rule_violation("quick-requires-series", &f, "expect.series is required");
+}
+
+#[test]
+fn validate_multiple_rejects_wrong_row_length() {
+    let f = mutate_json(MULTIPLE_FIXED, |v| {
+        v["expect"]["batch"]["series"]["pool"][0] = serde_json::json!([0, 2, 4]);
+    });
+    assert_rule_violation("multiple-row-length", &f, "rule 2");
+}
+
+#[test]
+fn validate_multiple_rejects_wrong_row_count() {
+    let f = mutate_json(MULTIPLE_FIXED, |v| {
+        v["expect"]["batch"]["series"]["pool"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+    });
+    assert_rule_violation("multiple-row-count", &f, "run.iterations");
+}
+
+#[test]
+fn validate_multiple_rejects_wrong_stats_length() {
+    let f = mutate_json(MULTIPLE_FIXED, |v| {
+        v["expect"]["batch"]["stats"]["pool"]["sum"] = serde_json::json!([0, 8, 16]);
+    });
+    assert_rule_violation("multiple-stats-length", &f, "rule 2");
 }
 
 // ============================ conform ============================

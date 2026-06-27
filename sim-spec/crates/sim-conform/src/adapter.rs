@@ -35,14 +35,14 @@ pub struct AdapterInput {
 /// What an adapter returns: the per-step value series, keyed by exactly the
 /// diagram's `showInChart` nodes. Each array has `run.steps + 1` entries.
 ///
-/// Note for `conform` (sim-spec-kkq): the exact, key-set-strict diff compares
-/// this `series` against the fixture's `expect.series`, which is
-/// `Vec<serde_json::Value>` (see [`crate::fixture::Expect`]). Bridge by lifting
-/// each output `i64` with `serde_json::Value::from(i64)` and comparing `Value`s,
-/// **or** by reading each expect value with `Value::as_i64()` and comparing
-/// `i64`s — do not compare a `serde_json::Number` across kinds (it derives
-/// equality on its internal variant, so `0i64` vs `0.0` vs a `NegInt(0)` would
-/// spuriously differ). Key-set equality is a direct `BTreeMap` key comparison.
+/// Note for `conform` (sim-spec-kkq): the exact, key-set-strict diff bridges
+/// this `i64` output against fixture values stored as `serde_json::Value`.
+/// Bridge by lifting each output `i64` with `serde_json::Value::from(i64)` and
+/// comparing `Value`s, **or** by reading each expect value with
+/// `Value::as_i64()` and comparing `i64`s — do not compare a
+/// `serde_json::Number` across kinds (it derives equality on its internal
+/// variant, so `0i64` vs `0.0` vs a `NegInt(0)` would spuriously differ).
+/// Key-set equality is a direct `BTreeMap` key comparison.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdapterOutput {
@@ -169,6 +169,7 @@ mod tests {
                 mode: "quick".to_string(),
                 seed: 0,
                 steps: 5,
+                iterations: None,
             },
         }
     }
@@ -181,6 +182,7 @@ mod tests {
         assert!(json.get("diagram").is_some());
         assert_eq!(json["run"]["mode"], "quick");
         assert_eq!(json["run"]["steps"], 5);
+        assert!(json["run"].get("iterations").is_none());
         assert!(json.get("expect").is_none());
         let back: AdapterInput = serde_json::from_value(json).unwrap();
         assert_eq!(back.run.steps, 5);

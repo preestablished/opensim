@@ -37,23 +37,47 @@ pub struct Fixture {
     pub expect: Expect,
 }
 
-/// Run parameters. M1 supports only `mode == "quick"`. Serializable so the same
-/// type forms the `run` block of the engine-adapter input (see `adapter`).
+/// Run parameters. Serializable so the same type forms the `run` block of the
+/// engine-adapter input (see `adapter`). `iterations` is fixture-only for
+/// `mode == "multiple"` and is skipped when the batch driver sends ordinary
+/// quick runs across the frozen adapter boundary.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {
     pub mode: String,
     pub seed: u64,
     pub steps: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iterations: Option<u64>,
 }
 
-/// Expected per-step output. `series` values are kept as raw JSON so the
-/// "non-negative integer" rule is enforced (with a clear message) by `validate`
-/// rather than masked by a deserialization error.
+/// Expected output. Values are kept as raw JSON so the "non-negative integer"
+/// rule is enforced (with a clear message) by `validate` rather than masked by a
+/// deserialization error.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Expect {
-    pub series: BTreeMap<String, Vec<Value>>,
+    #[serde(default)]
+    pub series: Option<BTreeMap<String, Vec<Value>>>,
+    #[serde(default)]
+    pub batch: Option<Batch>,
+}
+
+/// Expected multiple-run matrix and exact integer statistics.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Batch {
+    pub iterations: u64,
+    pub series: BTreeMap<String, Vec<Vec<Value>>>,
+    pub stats: BTreeMap<String, BatchStats>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchStats {
+    pub min: Vec<Value>,
+    pub max: Vec<Value>,
+    pub sum: Vec<Value>,
 }
 
 /// The diagram. Structural well-formedness is owned by the JSON Schema; this

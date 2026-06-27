@@ -70,3 +70,20 @@ iteration here. It must be reconciled **manually / out-of-band** to reflect D1:
   semantics.
 
 Until that edit is made, this file is the source of truth for the deviation.
+
+## D2 — Multiple Run exact conformance covers integers, not float stats
+
+**Contract framing.** Multiple Run defines a batch matrix plus per-step
+statistics: integer `min`, `max`, and `sum`, and presentational f64 `mean`,
+`median`, and population `std` (`docs/contract-m1.md` §4.1).
+
+**What the conformance fixtures carry.** `expect.batch` includes only the integer
+matrix and integer `min`/`max`/`sum` stats. The exact cross-language `conform`
+diff compares those values only.
+
+**Why this is deliberate.** The matrix and integer stats are exactly
+reproducible across languages. The f64 stats are formula-defined, but exact byte
+identity is fragile across accumulation order, population-vs-sample mistakes,
+and float-width choices under a no-tolerance diff. Engines should test their own
+`mean`, `median`, and `std` computations exactly within the implementation; the
+shared conformance boundary remains integer-exact.

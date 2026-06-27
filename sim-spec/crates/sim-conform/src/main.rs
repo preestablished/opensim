@@ -6,7 +6,7 @@
 //! * `validate <fixture-or-diagram>...` — schema validation + fixture
 //!   self-consistency checks. No simulation; non-zero exit on violation.
 //! * `conform <fixtures...> --engine <adapter>` — run each fixture through an
-//!   engine adapter and diff the actual series against `expect.series`
+//!   engine adapter and diff the actual series or batch against `expect`
 //!   (exact, key-set-strict); non-zero exit on mismatch.
 //!
 //! Milestone 1 scaffold: argument parsing and the module layout are in place;
@@ -43,8 +43,8 @@ enum Command {
         paths: Vec<PathBuf>,
     },
     /// Run one or more fixtures through an engine adapter and diff the actual
-    /// per-step series against each fixture's `expect.series`. Exits non-zero on
-    /// any conformance mismatch.
+    /// per-step series or batch against each fixture's `expect`. Exits non-zero
+    /// on any conformance mismatch.
     Conform {
         /// Paths to fixture JSON files (at least one).
         #[arg(required = true, value_name = "FIXTURE")]

@@ -1,0 +1,35 @@
+{
+  "name": "monte carlo fixed rate",
+  "description": "A multiple run with a fixed-rate source; no dice are drawn, so every iteration is identical and seed-independent.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "label": "Bucket", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" }
+    ]
+  },
+  "run": { "mode": "multiple", "seed": 0, "steps": 3, "iterations": 4 },
+  "expect": {
+    "batch": {
+      "iterations": 4,
+      "series": {
+        "pool": [
+          [0, 2, 4, 6],
+          [0, 2, 4, 6],
+          [0, 2, 4, 6],
+          [0, 2, 4, 6]
+        ]
+      },
+      "stats": {
+        "pool": {
+          "min": [0, 2, 4, 6],
+          "max": [0, 2, 4, 6],
+          "sum": [0, 8, 16, 24]
+        }
+      }
+    }
+  }
+}

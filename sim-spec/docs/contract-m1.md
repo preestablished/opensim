@@ -521,6 +521,93 @@ Pool series = **`[10, 9, 12]`**.
 
 ---
 
+## 4.1. Multiple Run batch contract
+
+Multiple Run is a fixture/conformance-runner mode above the frozen adapter
+boundary in §5. It does not add a batch mode to an engine adapter. A Multiple Run
+fixture derives per-iteration seeds from one base seed, then runs the existing
+single quick adapter once per derived seed.
+
+### Per-iteration seed derivation
+
+Given `base_seed = run.seed` and `iterations = N`, construct one SplitMix64 seed
+generator with `state = base_seed`, using the exact algorithm in §4. For
+iteration `i = 0..N-1`, take:
+
+```text
+seed_i = seed_gen.next_u64()
+```
+
+Iteration `i` is then an ordinary single quick run with:
+
+```json
+{ "mode": "quick", "seed": seed_i, "steps": run.steps }
+```
+
+Dice draws inside that quick run consume `seed_i` exactly as §4 defines. Fixed
+integer labels and `"all"` labels draw no dice. Therefore fixed-rate / `"all"`-
+only diagrams produce identical rows for every iteration and are independent of
+both the base seed and the derived seeds.
+
+For `base_seed = 0`, the first four per-iteration seeds are the §4 seed-0
+known-answer vector:
+
+```text
+seed_0 = 0xe220a8397b1dcdaf
+seed_1 = 0x6e789e6aa1b965f4
+seed_2 = 0x06c45d188009454f
+seed_3 = 0xf88bb8a8724c81ec
+```
+
+### Batch matrix
+
+For each `showInChart` node, the batch matrix is an ordered list of `N`
+per-iteration series. Row `i` is iteration `i`'s single-run series, and every row
+has `run.steps + 1` entries per §1. Matrix values are integers, so they are
+exactly reproducible and language-agnostic.
+
+### Per-step statistics
+
+For a charted node and step index `t in 0..=run.steps`, define:
+
+```text
+xs = [matrix[node][i][t] for i in 0..N-1]
+```
+
+The statistics are:
+
+- `min(xs)`, `max(xs)`, and `sum(xs)` as integers. These are part of the exact
+  cross-language conformance diff.
+- `mean = sum(xs) / N`.
+- `median` is the middle element after sorting `xs` when `N` is odd; when `N` is
+  even, it is the arithmetic mean of the two middle elements.
+- `std` is population standard deviation: `sqrt(sum((x - mean)^2) / N)`.
+
+`mean`, `median`, and `std` are f64 presentational stats. They are defined by
+formula here, but are not carried in fixtures and are not part of the frozen
+cross-language exact diff.
+
+### Worked Multiple Run instance
+
+The fixed-rate golden `fixtures/monte-carlo-fixed-rate.json` has a source label
+`"2"`, pool start `0`, `steps = 3`, `iterations = 4`, and `base_seed = 0`.
+Because the label is fixed, no dice are drawn and every row is identical:
+
+| node | matrix |
+|------|--------|
+| `pool` | `[[0, 2, 4, 6], [0, 2, 4, 6], [0, 2, 4, 6], [0, 2, 4, 6]]` |
+
+Per-step stats:
+
+| step | values | min | max | sum | mean | median | std |
+|-----:|--------|----:|----:|----:|-----:|-------:|----:|
+| 0 | `[0, 0, 0, 0]` | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1 | `[2, 2, 2, 2]` | 2 | 2 | 8 | 2 | 2 | 0 |
+| 2 | `[4, 4, 4, 4]` | 4 | 4 | 16 | 4 | 4 | 0 |
+| 3 | `[6, 6, 6, 6]` | 6 | 6 | 24 | 6 | 6 | 0 |
+
+---
+
 ## 5. Engine-adapter JSON contract (frozen)
 
 The conformance runner checks an engine by driving an **adapter**: a subprocess
@@ -530,7 +617,7 @@ boundary is **frozen now** — downstream repos depend on it.
 
 ### Input — adapter stdin
 
-Exactly the fixture's `diagram` and `run` blocks, passed **verbatim**:
+Exactly a diagram and a **quick** run block:
 
 ```json
 {
@@ -539,17 +626,19 @@ Exactly the fixture's `diagram` and `run` blocks, passed **verbatim**:
 }
 ```
 
-- `run.mode` is the string `"quick"` for M1 (headless single deterministic play);
-  it is the only legal value.
+- `run.mode` is the string `"quick"` (headless single deterministic play); it is
+  the only legal value at the adapter boundary.
 - `run.seed` is a non-negative integer; `run.steps` is a non-negative integer
-  (`= N`, the number of executed steps). Both are required in a fixture's `run`
-  block and are passed through verbatim.
+  (`= N`, the number of executed steps). Both are required.
 - The adapter **never** receives `expect`. A green `conform` must be a real
   computation, not an echo of the expected answer.
+- A fixture with `run.mode == "multiple"` is driven above this boundary: the
+  conformance runner derives seeds per §4.1 and calls the adapter once per
+  iteration with `mode:"quick"`.
 
 ### Output — adapter stdout
 
-The **same shape** as a fixture's `expect.series`:
+The same shape as a quick fixture's `expect.series`:
 
 ```json
 {
@@ -565,12 +654,18 @@ The **same shape** as a fixture's `expect.series`:
 
 ### Diff rule (`conform`)
 
-`conform` compares the adapter's `series` against the fixture's `expect.series`:
+For quick fixtures, `conform` compares the adapter's `series` against the
+fixture's `expect.series`:
 
 - **Key-set-strict:** the adapter's series key-set must **equal** `expect.series`'s
   key-set. Any extra or missing `nodeId` is a conformance failure.
 - **Exact values:** every array must match element-for-element, same length, no
   numeric tolerance.
+
+For multiple fixtures, `conform` derives per-iteration seeds, calls this quick
+adapter boundary once per iteration, collects the returned `series` into
+`expect.batch.series`, computes integer `min`/`max`/`sum`, and exactly diffs that
+batch object.
 
 ### Determinism restated
 
@@ -596,8 +691,9 @@ fixtures.
 If any proposed M1 work would introduce another node type beyond `source`,
 `pool`, and `drain`; another flow-rate label form beyond non-negative integer
 strings, `"all"`, and dice; multi-inbound capacity contention; additional colors;
-state connections; or non-dice random behavior, it does **not** belong to M1 — drop it. The
-surface grows one small behavior slice at a time, in lockstep with the engine
-that implements it, so the conformance suite stays green and meaningful. Changes
-to anything pinned in this document require a deliberate edit plus a
-schema/behavior changelog entry.
+state connections; non-dice random behavior; or a batch variant of the frozen §5
+adapter boundary, it does **not** belong to M1 — drop it. The surface grows one
+small behavior slice at a time, in lockstep with the engine that implements it,
+so the conformance suite stays green and meaningful. Changes to anything pinned
+in this document require a deliberate edit plus a schema/behavior changelog
+entry.

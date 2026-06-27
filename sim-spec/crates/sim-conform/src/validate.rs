@@ -13,11 +13,14 @@
 //!    pool-to-pool), and `"all"` is valid only on pull connections.
 //! 3. Fixture self-consistency rules from `docs/fixture-format.md` (only when the
 //!    input is a fixture, not a bare diagram):
-//!    1. `expect.series` key-set equals the diagram's `showInChart` nodes exactly;
-//!    2. each series length == `run.steps + 1`;
-//!    3. `run.mode == "quick"`;
-//!    4. every series value is a non-negative integer;
-//!    5. `series[node][0]` equals that node's initial held-resource count.
+//!    1. `expect.series` / `expect.batch.series` key-set equals the diagram's
+//!       `showInChart` nodes exactly;
+//!    2. each quick series or batch row length == `run.steps + 1`;
+//!    3. `run.mode` is `"quick"` or `"multiple"`, with `iterations` only on
+//!       multiple runs;
+//!    4. every expected series/stat value is a non-negative integer;
+//!    5. every series row's step-0 value equals that node's initial held-resource
+//!       count.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -25,7 +28,7 @@ use std::process::ExitCode;
 
 use serde_json::Value;
 
-use crate::fixture::{Diagram, Fixture, Node};
+use crate::fixture::{Batch, Diagram, Fixture, Node};
 use crate::schema;
 
 /// Validate the fixtures/diagrams at `paths`, printing violations and returning
@@ -240,81 +243,265 @@ fn dice_label_requires_default_die(label: &str) -> bool {
     label[d_pos + 1..].is_empty()
 }
 
-/// Layer 3: the five fixture self-consistency rules.
+/// Layer 3: fixture self-consistency rules.
 fn fixture_rule_violations(fx: &Fixture) -> Vec<String> {
     let mut out = Vec::new();
 
-    // Rule 3: run.mode == "quick".
-    if fx.run.mode != "quick" {
-        out.push(format!(
-            "rule 3: run.mode must be \"quick\", got \"{}\"",
-            fx.run.mode
-        ));
+    // Rule 3: supported mode + mode-specific iterations.
+    match fx.run.mode.as_str() {
+        "quick" => {
+            if fx.run.iterations.is_some() {
+                out.push(
+                    "rule 3: run.iterations is forbidden when run.mode is \"quick\"".to_string(),
+                );
+            }
+        }
+        "multiple" => match fx.run.iterations {
+            Some(1..) => {}
+            Some(0) => out.push(
+                "rule 3: run.iterations must be >= 1 when run.mode is \"multiple\"".to_string(),
+            ),
+            None => out.push(
+                "rule 3: run.iterations is required when run.mode is \"multiple\"".to_string(),
+            ),
+        },
+        _ => {
+            out.push(format!(
+                "rule 3: run.mode must be \"quick\" or \"multiple\", got \"{}\"",
+                fx.run.mode
+            ));
+        }
     }
 
-    // u64 arithmetic + comparison: a huge `steps` (run is not schema-covered)
-    // can never match a real array length, so it yields a rule-2 violation
-    // rather than overflowing.
     let expected_len: u64 = fx.run.steps.saturating_add(1);
-    let series_keys: BTreeSet<&str> = fx.expect.series.keys().map(String::as_str).collect();
-    let chart_keys: BTreeSet<&str> = fx
-        .diagram
+    let chart_keys = chart_keys(&fx.diagram);
+
+    match fx.run.mode.as_str() {
+        "quick" => {
+            if fx.expect.batch.is_some() {
+                out.push(
+                    "rule 3: expect.batch is forbidden when run.mode is \"quick\"".to_string(),
+                );
+            }
+            match &fx.expect.series {
+                Some(series) => {
+                    validate_quick_series(&mut out, series, &chart_keys, &fx.diagram, expected_len)
+                }
+                None => out.push(
+                    "rule 3: expect.series is required when run.mode is \"quick\"".to_string(),
+                ),
+            }
+        }
+        "multiple" => {
+            if fx.expect.series.is_some() {
+                out.push(
+                    "rule 3: expect.series is forbidden when run.mode is \"multiple\"".to_string(),
+                );
+            }
+            match (&fx.expect.batch, fx.run.iterations) {
+                (Some(batch), Some(iterations)) if iterations >= 1 => validate_batch(
+                    &mut out,
+                    batch,
+                    iterations,
+                    &chart_keys,
+                    &fx.diagram,
+                    expected_len,
+                ),
+                (Some(batch), _) => validate_batch(
+                    &mut out,
+                    batch,
+                    batch.iterations,
+                    &chart_keys,
+                    &fx.diagram,
+                    expected_len,
+                ),
+                (None, _) => out.push(
+                    "rule 3: expect.batch is required when run.mode is \"multiple\"".to_string(),
+                ),
+            }
+        }
+        _ => {}
+    }
+
+    out
+}
+
+fn chart_keys(diagram: &Diagram) -> BTreeSet<&str> {
+    diagram
         .nodes
         .iter()
         .filter(|n| n.show_in_chart())
         .map(Node::id)
-        .collect();
+        .collect()
+}
 
-    // Rule 1: expect.series key-set equals the diagram's showInChart nodes exactly.
-    for missing in chart_keys.difference(&series_keys) {
+fn validate_quick_series(
+    out: &mut Vec<String>,
+    series: &BTreeMap<String, Vec<Value>>,
+    chart_keys: &BTreeSet<&str>,
+    diagram: &Diagram,
+    expected_len: u64,
+) {
+    let series_keys: BTreeSet<&str> = series.keys().map(String::as_str).collect();
+    validate_key_set(
+        out,
+        "expect.series",
+        &series_keys,
+        chart_keys,
+        diagram,
+        "rule 1",
+    );
+
+    for (node_id, arr) in series {
+        validate_series_row(out, "series", node_id, arr, diagram, expected_len);
+    }
+}
+
+fn validate_batch(
+    out: &mut Vec<String>,
+    batch: &Batch,
+    run_iterations: u64,
+    chart_keys: &BTreeSet<&str>,
+    diagram: &Diagram,
+    expected_len: u64,
+) {
+    if batch.iterations != run_iterations {
         out.push(format!(
-            "rule 1: node '{missing}' has showInChart:true but no expect.series entry"
+            "rule 3: expect.batch.iterations {} != run.iterations {run_iterations}",
+            batch.iterations
         ));
     }
-    for extra in series_keys.difference(&chart_keys) {
-        let why = match fx.diagram.nodes.iter().find(|n| n.id() == *extra) {
+
+    let series_keys: BTreeSet<&str> = batch.series.keys().map(String::as_str).collect();
+    validate_key_set(
+        out,
+        "expect.batch.series",
+        &series_keys,
+        chart_keys,
+        diagram,
+        "rule 1",
+    );
+
+    let stats_keys: BTreeSet<&str> = batch.stats.keys().map(String::as_str).collect();
+    validate_key_set(
+        out,
+        "expect.batch.stats",
+        &stats_keys,
+        chart_keys,
+        diagram,
+        "rule 1",
+    );
+
+    for (node_id, matrix) in &batch.series {
+        if matrix.len() as u64 != run_iterations {
+            out.push(format!(
+                "rule 2: batch series '{node_id}' has {} rows, expected run.iterations = {run_iterations}",
+                matrix.len()
+            ));
+        }
+        for (row_index, row) in matrix.iter().enumerate() {
+            validate_series_row(
+                out,
+                &format!("batch series row {row_index}"),
+                node_id,
+                row,
+                diagram,
+                expected_len,
+            );
+        }
+    }
+
+    for (node_id, stats) in &batch.stats {
+        validate_stat_array(out, node_id, "min", &stats.min, expected_len);
+        validate_stat_array(out, node_id, "max", &stats.max, expected_len);
+        validate_stat_array(out, node_id, "sum", &stats.sum, expected_len);
+    }
+}
+
+fn validate_key_set(
+    out: &mut Vec<String>,
+    label: &str,
+    actual_keys: &BTreeSet<&str>,
+    chart_keys: &BTreeSet<&str>,
+    diagram: &Diagram,
+    rule: &str,
+) {
+    for missing in chart_keys.difference(actual_keys) {
+        out.push(format!(
+            "{rule}: node '{missing}' has showInChart:true but no {label} entry"
+        ));
+    }
+    for extra in actual_keys.difference(chart_keys) {
+        let why = match diagram.nodes.iter().find(|n| n.id() == *extra) {
             None => "references no node".to_string(),
             Some(_) => "references a node that is not showInChart:true".to_string(),
         };
-        out.push(format!("rule 1: expect.series key '{extra}' {why}"));
+        out.push(format!("{rule}: {label} key '{extra}' {why}"));
+    }
+}
+
+fn validate_series_row(
+    out: &mut Vec<String>,
+    label: &str,
+    node_id: &str,
+    arr: &[Value],
+    diagram: &Diagram,
+    expected_len: u64,
+) {
+    // Rule 2: each series length == run.steps + 1.
+    if arr.len() as u64 != expected_len {
+        out.push(format!(
+            "rule 2: {label} '{node_id}' has {} entries, expected run.steps+1 = {expected_len}",
+            arr.len()
+        ));
     }
 
-    for (node_id, arr) in &fx.expect.series {
-        // Rule 2: each series length == run.steps + 1.
-        if arr.len() as u64 != expected_len {
+    // Rule 4: every series value is a non-negative integer.
+    for (i, v) in arr.iter().enumerate() {
+        if !is_non_negative_integer(v) {
             out.push(format!(
-                "rule 2: series '{node_id}' has {} entries, expected run.steps+1 = {expected_len}",
-                arr.len()
+                "rule 4: {label} '{node_id}'[{i}] = {v} is not a non-negative integer"
             ));
         }
+    }
 
-        // Rule 4: every series value is a non-negative integer.
-        for (i, v) in arr.iter().enumerate() {
-            if !is_non_negative_integer(v) {
-                out.push(format!(
-                    "rule 4: series '{node_id}'[{i}] = {v} is not a non-negative integer"
-                ));
-            }
-        }
-
-        // Rule 5: series[node][0] equals that node's initial held-resource count.
-        // Only compares when series[0] is a valid non-negative integer (so a
-        // rule-4 failure isn't double-reported here). i128 comparison spans the
-        // full u64 baseline range without the as_i64 truncation skip.
-        if let Some(node) = fx.diagram.nodes.iter().find(|n| n.id() == node_id) {
-            if let Some(initial) = node.initial_count() {
-                if let Some(first) = arr.first().and_then(Value::as_u64) {
-                    if i128::from(first) != i128::from(initial) {
-                        out.push(format!(
-                            "rule 5: series '{node_id}'[0] = {first} != initial held count {initial}"
-                        ));
-                    }
+    // Rule 5: series[node][0] equals that node's initial held-resource count.
+    // Only compares when series[0] is a valid non-negative integer (so a rule-4
+    // failure isn't double-reported here). i128 comparison spans the full u64
+    // baseline range without the as_i64 truncation skip.
+    if let Some(node) = diagram.nodes.iter().find(|n| n.id() == node_id) {
+        if let Some(initial) = node.initial_count() {
+            if let Some(first) = arr.first().and_then(Value::as_u64) {
+                if i128::from(first) != i128::from(initial) {
+                    out.push(format!(
+                        "rule 5: {label} '{node_id}'[0] = {first} != initial held count {initial}"
+                    ));
                 }
             }
         }
     }
+}
 
-    out
+fn validate_stat_array(
+    out: &mut Vec<String>,
+    node_id: &str,
+    stat_name: &str,
+    arr: &[Value],
+    expected_len: u64,
+) {
+    if arr.len() as u64 != expected_len {
+        out.push(format!(
+            "rule 2: batch stats '{node_id}.{stat_name}' has {} entries, expected run.steps+1 = {expected_len}",
+            arr.len()
+        ));
+    }
+    for (i, v) in arr.iter().enumerate() {
+        if !is_non_negative_integer(v) {
+            out.push(format!(
+                "rule 4: batch stats '{node_id}.{stat_name}'[{i}] = {v} is not a non-negative integer"
+            ));
+        }
+    }
 }
 
 /// A JSON value is a non-negative integer iff it is an integer number with no

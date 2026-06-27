@@ -408,6 +408,7 @@ mod tests {
                 mode: "quick".to_string(),
                 seed: 0,
                 steps,
+                iterations: None,
             },
         }
     }
