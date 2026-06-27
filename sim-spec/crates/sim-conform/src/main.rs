@@ -3,7 +3,7 @@
 //! Two subcommands form the contract surface (see `docs/contract-m1.md` and
 //! `docs/fixture-format.md`):
 //!
-//! * `validate <fixture-or-diagram>` — schema validation + fixture
+//! * `validate <fixture-or-diagram>...` — schema validation + fixture
 //!   self-consistency checks. No simulation; non-zero exit on violation.
 //! * `conform <fixtures...> --engine <adapter>` — run each fixture through an
 //!   engine adapter and diff the actual series against `expect.series`
@@ -38,8 +38,9 @@ enum Command {
     /// Validate a fixture (or bare diagram) against the schema and the fixture
     /// self-consistency rules. Exits non-zero on any violation.
     Validate {
-        /// Path to a fixture or diagram JSON file.
-        path: PathBuf,
+        /// Paths to fixture or diagram JSON files (at least one).
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
     },
     /// Run one or more fixtures through an engine adapter and diff the actual
     /// per-step series against each fixture's `expect.series`. Exits non-zero on
@@ -58,7 +59,7 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Command::Validate { path } => validate::run(&path),
+        Command::Validate { paths } => validate::run(&paths),
         Command::Conform { fixtures, engine } => conform::run(&fixtures, &engine),
     }
 }

@@ -20,7 +20,7 @@
 //!    5. `series[node][0]` equals that node's initial held-resource count.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::Value;
@@ -28,25 +28,34 @@ use serde_json::Value;
 use crate::fixture::{Diagram, Fixture, Node};
 use crate::schema;
 
-/// Validate the fixture/diagram at `path`, printing violations and returning a
-/// non-zero exit code if any are found.
-pub fn run(path: &Path) -> ExitCode {
-    match validate_path(path) {
-        Ok(violations) if violations.is_empty() => {
-            println!("ok: {} is valid", path.display());
-            ExitCode::SUCCESS
-        }
-        Ok(violations) => {
-            for v in &violations {
-                eprintln!("violation: {v}");
+/// Validate the fixtures/diagrams at `paths`, printing violations and returning
+/// a non-zero exit code if any file has violations or cannot be read.
+pub fn run(paths: &[PathBuf]) -> ExitCode {
+    let mut any_failed = false;
+
+    for path in paths {
+        match validate_path(path) {
+            Ok(violations) if violations.is_empty() => {
+                println!("ok: {} is valid", path.display());
             }
-            eprintln!("{}: {} violation(s)", path.display(), violations.len());
-            ExitCode::FAILURE
+            Ok(violations) => {
+                any_failed = true;
+                for v in &violations {
+                    eprintln!("violation: {v}");
+                }
+                eprintln!("{}: {} violation(s)", path.display(), violations.len());
+            }
+            Err(e) => {
+                any_failed = true;
+                eprintln!("error: {e}");
+            }
         }
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::FAILURE
-        }
+    }
+
+    if any_failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
