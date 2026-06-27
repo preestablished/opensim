@@ -73,7 +73,7 @@ runner MAY reject unknown top-level keys; at minimum it does not interpret them.
 | Field | Required | Type | Meaning |
 |-------|:--------:|------|---------|
 | `series` | only when `mode == "quick"` | object `{ <nodeId>: number[] }` | The expected per-step value series, one entry per charted node. |
-| `batch` | only when `mode == "multiple"` | object | Expected Multiple Run matrix and exact integer stats. |
+| `batch` | only when `mode == "multiple"` | object | Expected Multiple Run matrix and per-step stats. |
 
 ### `expect.batch` object
 
@@ -81,7 +81,7 @@ runner MAY reject unknown top-level keys; at minimum it does not interpret them.
 |-------|:--------:|------|---------|
 | `iterations` | yes | integer ≥ 1 | Must equal `run.iterations`. |
 | `series` | yes | object `{ <nodeId>: number[][] }` | Batch matrix keyed by charted node. Row `i` is iteration `i`'s quick-run series. |
-| `stats` | yes | object `{ <nodeId>: { "min": number[], "max": number[], "sum": number[] } }` | Exact integer per-step stats over the matrix rows. Float stats (`mean`, `median`, `std`) are defined in `docs/contract-m1.md` §4.1 but are not carried in fixtures. |
+| `stats` | yes | object `{ <nodeId>: { "min": number[], "max": number[], "sum": number[], "mean": number[], "median": number[], "std": number[] } }` | Per-step stats over the matrix rows. `min`/`max`/`sum` are exact integers; `mean`/`median`/`std` are finite non-negative numbers compared by `conform` with the `docs/contract-m1.md` §4.1 absolute tolerance. |
 
 ## Fixture self-consistency rules (normative)
 
@@ -113,11 +113,12 @@ Expected output rules:
    empty expected object (`{}`) is legal when no node sets `showInChart: true`;
    `conform` then compares empty key-sets and passes trivially.
 
-2. **Each quick series and each batch matrix row has `N + 1` entries**, indices
-   `0..N`, where `N = run.steps`. Index 0 is the step-0 baseline (initial state,
-   no firing); indices `1..N` are the values after each executed step
-   (`docs/contract-m1.md` §1). In multiple mode, each matrix has exactly
-   `run.iterations` rows, and each stats array has `N + 1` entries.
+2. **Each quick series, each batch matrix row, and each stats array has `N + 1`
+   entries**, indices `0..N`, where `N = run.steps`. Index 0 is the step-0
+   baseline (initial state, no firing); indices `1..N` are the values after each
+   executed step (`docs/contract-m1.md` §1). In multiple mode, each matrix has
+   exactly `run.iterations` rows, and each `expect.batch.stats.<node>` object
+   carries all six arrays: `min`, `max`, `sum`, `mean`, `median`, and `std`.
 
 3. **`series[node][0]` equals that node's initial held-resource count** — the
    step-0 baseline. For an M1 pool that is the sum of its `resources` counts
@@ -126,11 +127,12 @@ Expected output rules:
    so this rule is evaluated only for charted pools.
 
 4. **Every series, matrix, and exact stats value is a non-negative integer.**
-   Values are JSON numbers in integer syntax — no decimal point and no exponent,
-   so `2` is accepted but `2.0` is rejected (even though it is mathematically
-   integral), as are negatives and non-numbers. (Note: unlike the diagram's
-   flow-rate `label`, which is a JSON *string*, expected values are plain JSON
-   *numbers*.)
+   Values for series, matrix rows, and `min`/`max`/`sum` stats are JSON numbers
+   in integer syntax — no decimal point and no exponent, so `2` is accepted but
+   `2.0` is rejected (even though it is mathematically integral), as are
+   negatives and non-numbers. `mean`/`median`/`std` stats accept JSON integers and
+   finite non-negative floats. (Note: unlike the diagram's flow-rate `label`,
+   which is a JSON *string*, expected values are plain JSON *numbers*.)
 
 ## Worked example — the tap & bucket fixture
 
@@ -245,7 +247,8 @@ Checks against the rules above: `batch.iterations == run.iterations == 4` ✓;
 `batch.series` and `batch.stats` keys `{"pool"}` = the diagram's `showInChart`
 set `{"pool"}` ✓; the matrix has `4` rows ✓; every row and stats array has
 `3 + 1 = 4` entries ✓; every row's first value equals the pool's initial count
-`0` ✓; all matrix and stats values are non-negative integers ✓.
+`0` ✓; all matrix and `min`/`max`/`sum` stats values are non-negative integers
+✓; `mean`/`median`/`std` stats are non-negative finite numbers ✓.
 
 ## Relationship to the adapter contract
 
@@ -258,9 +261,9 @@ adapter's `series` against `expect.series` element-for-element with no tolerance
 For multiple fixtures, the adapter boundary is unchanged: `conform` derives
 per-iteration seeds and calls the adapter once per iteration with a quick run.
 It collects the returned series into `expect.batch.series`'s matrix shape,
-computes exact integer `min`/`max`/`sum`, and diffs both matrix and stats
-element-for-element. A fixture is thus simultaneously: a `validate` target
-(well-formedness) and a `conform` oracle (expected behavior). Growth discipline
-(`docs/contract-m1.md` scope guard) applies: new fixtures may only use the M1
-surface until later milestones widen it, each change paired with a
-schema/behavior changelog entry.
+computes exact integer `min`/`max`/`sum` plus tolerated float
+`mean`/`median`/`std`, and diffs both matrix and stats element-for-element. A
+fixture is thus simultaneously: a `validate` target (well-formedness) and a
+`conform` oracle (expected behavior). Growth discipline (`docs/contract-m1.md`
+scope guard) applies: new fixtures may only use the M1 surface until later
+milestones widen it, each change paired with a schema/behavior changelog entry.

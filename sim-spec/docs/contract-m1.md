@@ -108,7 +108,9 @@ in M1.
 **Determinism.** M1 includes dice labels, so `run.seed` is behaviorally
 significant. A conforming adapter must produce byte-identical dice streams from
 the same seed using the PRNG, die roll, and draw order pinned in §4. The
-conformance diff is **exact** (no numeric tolerance).
+conformance diff is **exact** for quick series, batch matrices, and batch
+`min`/`max`/`sum` statistics; batch `mean`/`median`/`std` statistics use the
+absolute tolerance defined in §4.1.
 
 ### Worked instance — tap & bucket
 
@@ -583,9 +585,20 @@ The statistics are:
   even, it is the arithmetic mean of the two middle elements.
 - `std` is population standard deviation: `sqrt(sum((x - mean)^2) / N)`.
 
-`mean`, `median`, and `std` are f64 presentational stats. They are defined by
-formula here, but are not carried in fixtures and are not part of the frozen
-cross-language exact diff.
+All six arrays are carried in Multiple Run fixtures and are part of the
+conformance diff. `min`, `max`, and `sum` remain exact integer comparisons.
+`mean`, `median`, and `std` are f64 presentational stats and are compared with a
+single absolute tolerance:
+
+```text
+|actual - expected| <= 1e-9
+```
+
+This tolerance applies only to `mean`/`median`/`std`. M1 pool counts in fixtures
+are small (fixture stats are currently <= 16), so an absolute tolerance is
+sufficient. A future large-count milestone may need combined absolute and
+relative tolerance because floating-point error scales with magnitude; that is
+out of scope for M1.
 
 ### Worked Multiple Run instance
 
@@ -664,8 +677,9 @@ fixture's `expect.series`:
 
 For multiple fixtures, `conform` derives per-iteration seeds, calls this quick
 adapter boundary once per iteration, collects the returned `series` into
-`expect.batch.series`, computes integer `min`/`max`/`sum`, and exactly diffs that
-batch object.
+`expect.batch.series`, computes `min`/`max`/`sum` plus `mean`/`median`/`std`, and
+diffs that batch object. The matrix and `min`/`max`/`sum` are exact; the three
+float stats use the §4.1 absolute tolerance.
 
 ### Determinism restated
 

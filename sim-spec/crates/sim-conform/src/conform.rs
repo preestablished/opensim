@@ -1,11 +1,13 @@
 //! `conform` subcommand: run fixtures through an engine adapter and diff the
 //! actual per-step series or multiple-run batch against the fixture's `expect`.
 //!
-//! The diff is **exact** (no tolerance) and **key-set-strict**
+//! The diff is **key-set-strict**
 //! (`docs/contract-m1.md` §5): quick fixtures compare adapter series against
-//! `expect.series`; multiple fixtures compare the collected matrix and exact
-//! integer stats against `expect.batch`. Any extra/missing nodeId, differing
-//! value, or length difference is a conformance failure (non-zero exit).
+//! `expect.series`; multiple fixtures compare the collected matrix and stats
+//! against `expect.batch`. Series plus `min`/`max`/`sum` are exact; `mean`,
+//! `median`, and `std` use the documented float tolerance. Any extra/missing
+//! nodeId, differing value, or length difference is a conformance failure
+//! (non-zero exit).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -16,6 +18,8 @@ use serde_json::Value;
 use crate::adapter::{Adapter, AdapterInput, SubprocessAdapter};
 use crate::adapter_reference::ReferenceAdapter;
 use crate::fixture::{Batch, BatchStats, Run};
+
+const FLOAT_STAT_ABS_TOLERANCE: f64 = 1e-9;
 
 /// Run each fixture in `fixtures` through `engine` and diff. Prints per-fixture
 /// results and returns a non-zero exit code if any fixture fails to conform (or
@@ -123,18 +127,21 @@ fn evaluate(text: &str, adapter: &dyn Adapter) -> Result<Vec<String>, String> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct ActualBatch {
     iterations: u64,
     series: BTreeMap<String, Vec<Vec<i64>>>,
     stats: BTreeMap<String, ActualBatchStats>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct ActualBatchStats {
     min: Vec<i64>,
     max: Vec<i64>,
     sum: Vec<i64>,
+    mean: Vec<f64>,
+    median: Vec<f64>,
+    std: Vec<f64>,
 }
 
 fn run_batch(adapter: &dyn Adapter, diagram: Value, run: &Run) -> Result<ActualBatch, String> {
@@ -172,26 +179,63 @@ fn run_batch(adapter: &dyn Adapter, diagram: Value, run: &Run) -> Result<ActualB
         let mut min = Vec::with_capacity(step_count);
         let mut max = Vec::with_capacity(step_count);
         let mut sum = Vec::with_capacity(step_count);
+        let mut mean = Vec::with_capacity(step_count);
+        let mut median = Vec::with_capacity(step_count);
+        let mut std = Vec::with_capacity(step_count);
 
         for t in 0..step_count {
-            let mut values = matrix.iter().filter_map(|row| row.get(t).copied());
-            let Some(first) = values.next() else {
+            let mut values: Vec<i64> = matrix
+                .iter()
+                .filter_map(|row| row.get(t).copied())
+                .collect();
+            let Some(first) = values.first().copied() else {
                 continue;
             };
             let mut step_min = first;
             let mut step_max = first;
-            let mut step_sum = first;
-            for value in values {
+            let mut step_sum = 0i64;
+            for value in &values {
+                let value = *value;
                 step_min = step_min.min(value);
                 step_max = step_max.max(value);
                 step_sum = step_sum.saturating_add(value);
             }
+            let n = values.len() as f64;
+            let step_mean = step_sum as f64 / n;
+            values.sort_unstable();
+            let mid = values.len() / 2;
+            let step_median = if values.len() % 2 == 1 {
+                values[mid] as f64
+            } else {
+                (values[mid - 1] as f64 + values[mid] as f64) / 2.0
+            };
+            let variance = values
+                .iter()
+                .map(|value| {
+                    let delta = *value as f64 - step_mean;
+                    delta * delta
+                })
+                .sum::<f64>()
+                / n;
             min.push(step_min);
             max.push(step_max);
             sum.push(step_sum);
+            mean.push(step_mean);
+            median.push(step_median);
+            std.push(variance.sqrt());
         }
 
-        stats.insert(node_id.clone(), ActualBatchStats { min, max, sum });
+        stats.insert(
+            node_id.clone(),
+            ActualBatchStats {
+                min,
+                max,
+                sum,
+                mean,
+                median,
+                std,
+            },
+        );
     }
 
     Ok(ActualBatch {
@@ -350,6 +394,21 @@ fn diff_stats(
             &a.sum,
             &e.sum,
         ));
+        out.extend(diff_float_array(
+            &format!("batch stats '{key}.mean'"),
+            &a.mean,
+            &e.mean,
+        ));
+        out.extend(diff_float_array(
+            &format!("batch stats '{key}.median'"),
+            &a.median,
+            &e.median,
+        ));
+        out.extend(diff_float_array(
+            &format!("batch stats '{key}.std'"),
+            &a.std,
+            &e.std,
+        ));
     }
 
     out
@@ -371,6 +430,30 @@ fn diff_value_array(label: &str, actual: &[i64], expect: &[Value]) -> Vec<String
             Some(e) => out.push(format!("{label}[{i}]: adapter {av} != expected {e}")),
             None => out.push(format!(
                 "{label}[{i}]: expected value {ev} is not an integer (adapter produced {av})"
+            )),
+        }
+    }
+    out
+}
+
+fn diff_float_array(label: &str, actual: &[f64], expect: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    if actual.len() != expect.len() {
+        out.push(format!(
+            "{label}: adapter length {} != expected length {}",
+            actual.len(),
+            expect.len()
+        ));
+        return out;
+    }
+    for (i, (av, ev)) in actual.iter().zip(expect.iter()).enumerate() {
+        match ev.as_f64() {
+            Some(e) if e.is_finite() && (*av - e).abs() <= FLOAT_STAT_ABS_TOLERANCE => {}
+            Some(e) if e.is_finite() => out.push(format!(
+                "{label}[{i}]: adapter {av} != expected {e} within abs tolerance {FLOAT_STAT_ABS_TOLERANCE}"
+            )),
+            _ => out.push(format!(
+                "{label}[{i}]: expected value {ev} is not a finite number (adapter produced {av})"
             )),
         }
     }
@@ -417,6 +500,8 @@ mod tests {
       "expect": { "series": { "pool": [0, 1, 2, 3, 4, 5] } }
     }"#;
 
+    const MULTIPLE_FIXED: &str = include_str!("../../../fixtures/monte-carlo-fixed-rate.json");
+
     /// An adapter that returns a fixed, caller-supplied output (a stand-in for a
     /// "wrong engine").
     struct FixedAdapter(AdapterOutput);
@@ -438,6 +523,12 @@ mod tests {
     #[test]
     fn reference_conforms_to_golden() {
         let diffs = evaluate(GOLDEN, &ReferenceAdapter).unwrap();
+        assert!(diffs.is_empty(), "expected conformance, got {diffs:?}");
+    }
+
+    #[test]
+    fn reference_conforms_to_batch_fixture_with_float_stats() {
+        let diffs = evaluate(MULTIPLE_FIXED, &ReferenceAdapter).unwrap();
         assert!(diffs.is_empty(), "expected conformance, got {diffs:?}");
     }
 
@@ -517,6 +608,57 @@ mod tests {
     fn non_integer_expect_value_reports_as_malformed() {
         // expect contains a float where the adapter produces an integer.
         let bad = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, 2, 3, 4, 5.5]");
+        let diffs = evaluate(&bad, &ReferenceAdapter).unwrap();
+        assert!(
+            diffs.iter().any(|m| m.contains("is not an integer")),
+            "got {diffs:?}"
+        );
+    }
+
+    #[test]
+    fn float_stats_within_tolerance_conform() {
+        let fixture = MULTIPLE_FIXED
+            .replace(
+                r#""mean": [0, 2, 4, 6]"#,
+                r#""mean": [0, 2.0000000005, 4, 6]"#,
+            )
+            .replace(
+                r#""median": [0, 2, 4, 6]"#,
+                r#""median": [0, 2.0000000005, 4, 6]"#,
+            )
+            .replace(
+                r#""std": [0, 0, 0, 0]"#,
+                r#""std": [0, 0.0000000005, 0, 0]"#,
+            );
+        let diffs = evaluate(&fixture, &ReferenceAdapter).unwrap();
+        assert!(diffs.is_empty(), "expected conformance, got {diffs:?}");
+    }
+
+    #[test]
+    fn float_stats_beyond_tolerance_fail() {
+        for (stat, replacement) in [
+            ("mean", r#""mean": [0, 2.000000002, 4, 6]"#),
+            ("median", r#""median": [0, 2.000000002, 4, 6]"#),
+            ("std", r#""std": [0, 0.000000002, 0, 0]"#),
+        ] {
+            let needle = match stat {
+                "mean" => r#""mean": [0, 2, 4, 6]"#,
+                "median" => r#""median": [0, 2, 4, 6]"#,
+                "std" => r#""std": [0, 0, 0, 0]"#,
+                _ => unreachable!(),
+            };
+            let fixture = MULTIPLE_FIXED.replace(needle, replacement);
+            let diffs = evaluate(&fixture, &ReferenceAdapter).unwrap();
+            assert!(
+                diffs.iter().any(|m| m.contains(&format!(".{stat}'"))),
+                "{stat} should fail beyond tolerance, got {diffs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn integer_batch_stats_remain_exact() {
+        let bad = MULTIPLE_FIXED.replace(r#""min": [0, 2, 4, 6]"#, r#""min": [0.0, 2, 4, 6]"#);
         let diffs = evaluate(&bad, &ReferenceAdapter).unwrap();
         assert!(
             diffs.iter().any(|m| m.contains("is not an integer")),

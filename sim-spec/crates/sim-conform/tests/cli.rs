@@ -225,7 +225,16 @@ fn validate_quick_requires_series_not_batch() {
             "batch": {
                 "iterations": 1,
                 "series": { "pool": [[0, 1, 2, 3, 4, 5]] },
-                "stats": { "pool": { "min": [0, 1, 2, 3, 4, 5], "max": [0, 1, 2, 3, 4, 5], "sum": [0, 1, 2, 3, 4, 5] } }
+                "stats": {
+                    "pool": {
+                        "min": [0, 1, 2, 3, 4, 5],
+                        "max": [0, 1, 2, 3, 4, 5],
+                        "sum": [0, 1, 2, 3, 4, 5],
+                        "mean": [0, 1, 2, 3, 4, 5],
+                        "median": [0, 1, 2, 3, 4, 5],
+                        "std": [0, 0, 0, 0, 0, 0]
+                    }
+                }
             }
         });
     });

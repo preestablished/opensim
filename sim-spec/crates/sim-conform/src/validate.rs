@@ -18,7 +18,8 @@
 //!    2. each quick series or batch row length == `run.steps + 1`;
 //!    3. `run.mode` is `"quick"` or `"multiple"`, with `iterations` only on
 //!       multiple runs;
-//!    4. every expected series/stat value is a non-negative integer;
+//!    4. every expected series/matrix/integer-stat value is a non-negative
+//!       integer, and every float-stat value is a non-negative finite number;
 //!    5. every series row's step-0 value equals that node's initial held-resource
 //!       count.
 
@@ -415,6 +416,9 @@ fn validate_batch(
         validate_stat_array(out, node_id, "min", &stats.min, expected_len);
         validate_stat_array(out, node_id, "max", &stats.max, expected_len);
         validate_stat_array(out, node_id, "sum", &stats.sum, expected_len);
+        validate_float_stat_array(out, node_id, "mean", &stats.mean, expected_len);
+        validate_float_stat_array(out, node_id, "median", &stats.median, expected_len);
+        validate_float_stat_array(out, node_id, "std", &stats.std, expected_len);
     }
 }
 
@@ -504,11 +508,37 @@ fn validate_stat_array(
     }
 }
 
+fn validate_float_stat_array(
+    out: &mut Vec<String>,
+    node_id: &str,
+    stat_name: &str,
+    arr: &[Value],
+    expected_len: u64,
+) {
+    if arr.len() as u64 != expected_len {
+        out.push(format!(
+            "rule 2: batch stats '{node_id}.{stat_name}' has {} entries, expected run.steps+1 = {expected_len}",
+            arr.len()
+        ));
+    }
+    for (i, v) in arr.iter().enumerate() {
+        if !is_non_negative_finite_number(v) {
+            out.push(format!(
+                "rule 4: batch stats '{node_id}.{stat_name}'[{i}] = {v} is not a non-negative finite number"
+            ));
+        }
+    }
+}
+
 /// A JSON value is a non-negative integer iff it is an integer number with no
 /// fractional part and value >= 0. (`as_u64` rejects negatives, fractions, and
 /// non-numbers; booleans are not JSON numbers.)
 fn is_non_negative_integer(v: &Value) -> bool {
     v.as_u64().is_some()
+}
+
+fn is_non_negative_finite_number(v: &Value) -> bool {
+    v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0)
 }
 
 #[cfg(test)]
@@ -532,6 +562,8 @@ mod tests {
       "run": { "mode": "quick", "seed": 0, "steps": 5 },
       "expect": { "series": { "pool": [0, 1, 2, 3, 4, 5] } }
     }"#;
+
+    const MULTIPLE_FIXED: &str = include_str!("../../../fixtures/monte-carlo-fixed-rate.json");
 
     fn assert_valid(text: &str) {
         let v = validate_str(text);
@@ -705,6 +737,35 @@ mod tests {
         // behavioral check is `conform`'s job.
         let f = GOLDEN.replace("[0, 1, 2, 3, 4, 5]", "[0, 1, 2, 3, 4, 99]");
         assert_valid(&f);
+    }
+
+    #[test]
+    fn multiple_fixture_with_all_six_stats_is_valid() {
+        assert_valid(MULTIPLE_FIXED);
+    }
+
+    #[test]
+    fn rule2_wrong_float_stat_length() {
+        let f = MULTIPLE_FIXED.replace(r#""mean": [0, 2, 4, 6]"#, r#""mean": [0, 2, 4]"#);
+        assert_violates(&f, "rule 2");
+    }
+
+    #[test]
+    fn rule4_negative_float_stat() {
+        let f = MULTIPLE_FIXED.replace(r#""mean": [0, 2, 4, 6]"#, r#""mean": [0, -2.5, 4, 6]"#);
+        assert_violates(&f, "non-negative finite number");
+    }
+
+    #[test]
+    fn rule4_non_finite_float_stat() {
+        let f = MULTIPLE_FIXED.replace(r#""mean": [0, 2, 4, 6]"#, r#""mean": [0, 1e999, 4, 6]"#);
+        assert_violates(&f, "invalid JSON");
+    }
+
+    #[test]
+    fn rule4_integer_stats_reject_float_token() {
+        let f = MULTIPLE_FIXED.replace(r#""sum": [0, 8, 16, 24]"#, r#""sum": [0.0, 8, 16, 24]"#);
+        assert_violates(&f, "non-negative integer");
     }
 
     #[test]

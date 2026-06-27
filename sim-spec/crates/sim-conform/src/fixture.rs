@@ -63,7 +63,7 @@ pub struct Expect {
     pub batch: Option<Batch>,
 }
 
-/// Expected multiple-run matrix and exact integer statistics.
+/// Expected multiple-run matrix and per-step statistics.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Batch {
@@ -78,6 +78,9 @@ pub struct BatchStats {
     pub min: Vec<Value>,
     pub max: Vec<Value>,
     pub sum: Vec<Value>,
+    pub mean: Vec<Value>,
+    pub median: Vec<Value>,
+    pub std: Vec<Value>,
 }
 
 /// The diagram. Structural well-formedness is owned by the JSON Schema; this
