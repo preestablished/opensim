@@ -1,6 +1,6 @@
 //! Runtime node behaviours for the M1 node set (automatic `source` and `drain`
-//! nodes plus a `pool`), expressed as the two-phase snapshot / stage / commit
-//! operations the step loop drives.
+//! nodes plus a `pool` and `converter`), expressed as the two-phase snapshot /
+//! stage / commit operations the step loop drives.
 //!
 //! These types hold the *runtime* state of a node during a run, distinct from
 //! the static [`crate::model`] definitions parsed from JSON. Keeping node state
@@ -16,6 +16,9 @@
 //!   no held state.
 //! * **Drain** — `activationMode: automatic`, so it pulls every executed step.
 //!   It is *pull-in only* and destroys pulled units, carrying no held state.
+//! * **Converter** — `activationMode: automatic`, so it pulls from one pool,
+//!   keeps a committed per-run buffer, and produces to one output pool in the
+//!   same step after all converter connection labels have been resolved.
 //! * **Pool** — holds non-negative integer resources keyed by the implicit
 //!   `"default"` color. Its value is the sum of those per-color counts (just the
 //!   `default` count in M1). At commit it gains staged inbound and loses staged
@@ -26,11 +29,12 @@
 //!
 //! Within a step the engine: reads pre-step values (snapshot, [`PoolState::value`]),
 //! routes each source's emission into its target ([`SourceState::emit`] →
-//! [`PoolState::stage_inbound`]), routes each drain pull out of its source pool
-//! ([`PoolState::stage_outbound`]), then applies every pool's staged net delta
-//! ([`PoolState::commit`]). Staging never changes a pool's observable value
-//! until commit, so all stage computations within a step see consistent
-//! pre-step values regardless of order.
+//! [`PoolState::stage_inbound`]), routes each drain/converter pull out of its
+//! source pool ([`PoolState::stage_outbound`]), stages converter production,
+//! then applies every pool's staged net delta ([`PoolState::commit`]). Staging
+//! never changes a pool's observable value until commit, so all stage
+//! computations within a step see consistent pre-step values regardless of
+//! order.
 
 use crate::model::{Node, OverflowAction};
 
@@ -46,6 +50,8 @@ pub enum NodeState {
     Pool(PoolState),
     /// An automatic drain (no held state).
     Drain(DrainState),
+    /// An automatic converter with a carried buffer.
+    Converter(ConverterState),
 }
 
 impl NodeState {
@@ -60,6 +66,7 @@ impl NodeState {
                 p.overflow_action,
             )),
             Node::Drain(_) => NodeState::Drain(DrainState::new()),
+            Node::Converter(_) => NodeState::Converter(ConverterState::new()),
         }
     }
 }
@@ -99,6 +106,76 @@ impl DrainState {
     /// Create a drain's runtime state.
     pub fn new() -> Self {
         DrainState
+    }
+}
+
+/// Runtime state of a `converter`.
+///
+/// The buffer is committed state across steps and always starts at zero for a
+/// new run. The other fields are per-step staging slots filled while the engine
+/// visits connections in deterministic flow order, then consumed in the
+/// converter phase before pool commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConverterState {
+    buffer: u64,
+    staged_pulled: u64,
+    input_rate: Option<u64>,
+    output_rate: Option<u64>,
+}
+
+impl ConverterState {
+    /// Create a converter's runtime state with an empty carried buffer.
+    pub fn new() -> Self {
+        ConverterState {
+            buffer: 0,
+            staged_pulled: 0,
+            input_rate: None,
+            output_rate: None,
+        }
+    }
+
+    /// Current committed buffer, exposed for tests and diagnostics.
+    pub fn buffer(&self) -> u64 {
+        self.buffer
+    }
+
+    /// Record the resolved input rate for this step.
+    pub fn stage_input_rate(&mut self, rate: u64) {
+        self.input_rate = Some(rate);
+    }
+
+    /// Accept units pulled from the input pool into the converter's staged
+    /// within-step buffer.
+    pub fn accept_pulled(&mut self, units: u64) {
+        self.staged_pulled = self.staged_pulled.saturating_add(units);
+    }
+
+    /// Record the resolved output rate for this step.
+    pub fn stage_output_rate(&mut self, rate: u64) {
+        self.output_rate = Some(rate);
+    }
+
+    /// Compute this step's requested output and commit the carried buffer.
+    ///
+    /// The input rate is both the pull cap and conversion requirement. A zero
+    /// input rate never divides and never converts. Output acceptance is handled
+    /// by the target pool; the buffer consumes every computed conversion.
+    pub fn produce_and_commit(&mut self) -> u64 {
+        let q = self.input_rate.unwrap_or(0);
+        let p = self.output_rate.unwrap_or(0);
+        let buffer_after = self.buffer.saturating_add(self.staged_pulled);
+        let conversions = if q == 0 { 0 } else { buffer_after / q };
+        self.buffer = buffer_after.saturating_sub(conversions.saturating_mul(q));
+        self.staged_pulled = 0;
+        self.input_rate = None;
+        self.output_rate = None;
+        conversions.saturating_mul(p)
+    }
+}
+
+impl Default for ConverterState {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -367,8 +444,35 @@ mod tests {
                     assert_eq!(p.overflow_action(), Some(OverflowAction::Drain));
                 }
                 NodeState::Drain(_) => assert!(node.is_drain()),
+                NodeState::Converter(_) => assert!(node.is_converter()),
             }
         }
+    }
+
+    #[test]
+    fn converter_buffers_until_it_can_produce() {
+        let mut converter = ConverterState::new();
+        converter.stage_input_rate(3);
+        converter.stage_output_rate(1);
+        converter.accept_pulled(2);
+        assert_eq!(converter.produce_and_commit(), 0);
+        assert_eq!(converter.buffer(), 2);
+
+        converter.stage_input_rate(3);
+        converter.stage_output_rate(1);
+        converter.accept_pulled(2);
+        assert_eq!(converter.produce_and_commit(), 1);
+        assert_eq!(converter.buffer(), 1);
+    }
+
+    #[test]
+    fn converter_zero_input_rate_never_divides() {
+        let mut converter = ConverterState::new();
+        converter.stage_input_rate(0);
+        converter.stage_output_rate(10);
+        converter.accept_pulled(0);
+        assert_eq!(converter.produce_and_commit(), 0);
+        assert_eq!(converter.buffer(), 0);
     }
 
     #[test]

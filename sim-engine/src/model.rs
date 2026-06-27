@@ -50,10 +50,10 @@ pub struct Diagram {
     pub connections: Vec<Connection>,
 }
 
-/// An M1 node — exactly one of a `source`, `pool`, or `drain`, discriminated by the
-/// `type` tag. Modelling this as an enum (rather than a struct with optional
-/// fields) is what makes a malformed combination — e.g. a source with
-/// `resources`, or a pool without — unrepresentable / rejected.
+/// An M1 node — exactly one of a `source`, `pool`, `drain`, or `converter`,
+/// discriminated by the `type` tag. Modelling this as an enum (rather than a
+/// struct with optional fields) is what makes a malformed combination — e.g. a
+/// source with `resources`, or a pool without — unrepresentable / rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Node {
@@ -63,6 +63,8 @@ pub enum Node {
     Pool(PoolNode),
     /// An automatic resource sink (the "drain").
     Drain(DrainNode),
+    /// An automatic resource converter with one input and one output.
+    Converter(ConverterNode),
 }
 
 /// A `source` node. It is `automatic` and push-out only; it carries no
@@ -143,6 +145,30 @@ pub struct DrainNode {
     pub show_in_chart: Option<bool>,
 }
 
+/// A `converter` node. It is `automatic`, pulls from exactly one pool, produces
+/// to exactly one pool, and carries only an internal runtime buffer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConverterNode {
+    /// Unique node id, referenced by connections.
+    pub id: String,
+    /// Display name (human-facing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// How the node is marked automatic. M1 needs only `"automatic"`.
+    #[serde(rename = "activationMode")]
+    pub activation_mode: ActivationMode,
+    /// A converter carries no value series. The schema constrains this to
+    /// `false` (or omission); the field exists here only so an explicit `false`
+    /// is not rejected as an unknown field by `deny_unknown_fields`.
+    #[serde(
+        rename = "showInChart",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub show_in_chart: Option<bool>,
+}
+
 /// The closed `resources` object. M1 has exactly one implicit color, id
 /// `"default"`; later color milestones add keys instead of changing the type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -179,7 +205,8 @@ pub enum ConnectionKind {
 }
 
 /// A resource connection. The M1 endpoint constraints (`source -> pool`,
-/// `pool -> pool`, or `pool -> drain`) are referential and enforced by
+/// `pool -> pool`, `pool -> drain`, `pool -> converter`, or
+/// `converter -> pool`) are referential and enforced by
 /// [`crate::validate`], not by the type system or the schema.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -188,10 +215,10 @@ pub struct Connection {
     pub id: String,
     /// The connection kind; `"resource"` in M1.
     pub kind: ConnectionKind,
-    /// Origin node id; must reference a `source` or `pool`.
+    /// Origin node id; must reference a `source`, `pool`, or `converter`.
     #[serde(rename = "originId")]
     pub origin_id: String,
-    /// Target node id; must reference a `pool` or `drain`.
+    /// Target node id; must reference a `pool`, `drain`, or `converter`.
     #[serde(rename = "targetId")]
     pub target_id: String,
     /// The flow rate, encoded as either a non-negative-integer JSON string or
@@ -207,6 +234,7 @@ impl Node {
             Node::Source(s) => &s.id,
             Node::Pool(p) => &p.id,
             Node::Drain(d) => &d.id,
+            Node::Converter(c) => &c.id,
         }
     }
 
@@ -225,6 +253,11 @@ impl Node {
         matches!(self, Node::Drain(_))
     }
 
+    /// Whether this node is a `converter`.
+    pub fn is_converter(&self) -> bool {
+        matches!(self, Node::Converter(_))
+    }
+
     /// Whether this node's value series is recorded. Only pools can be charted
     /// in M1 (a source carries no value series).
     pub fn show_in_chart(&self) -> bool {
@@ -232,6 +265,7 @@ impl Node {
             Node::Source(_) => false,
             Node::Pool(p) => p.show_in_chart,
             Node::Drain(_) => false,
+            Node::Converter(_) => false,
         }
     }
 
@@ -242,6 +276,7 @@ impl Node {
             Node::Source(_) => None,
             Node::Pool(p) => Some(p.resources.default),
             Node::Drain(_) => None,
+            Node::Converter(_) => None,
         }
     }
 }
@@ -267,15 +302,18 @@ pub fn load(json: &str) -> Result<Diagram, EngineError> {
 ///
 /// 1. **Schema** validation against the vendored `diagram.schema.json` (rejects
 ///    unknown node types, fractional/negative resources, numeric or
-///    badly-formatted flow-rate labels, a source carrying `resources`, a pool
-///    missing `resources`, `activationMode` on a pool, `showInChart: true` on a
-///    source, and any unknown property).
+///    badly-formatted flow-rate labels, a source or converter carrying
+///    `resources`, a pool missing `resources`, `activationMode` on a pool,
+///    `showInChart: true` on a source/drain/converter, and any unknown
+///    property).
 /// 2. **Typed deserialization** into [`Diagram`] (a second, independent guard).
 /// 3. **Referential** rules JSON Schema cannot express: node ids and connection
 ///    ids are each unique, every connection is either `source -> pool`,
-///    `pool -> pool`, or `pool -> drain`, `"all"` is valid only on pulls, each
-///    pool has at most one outbound pull connection, capacity pools start at or
-///    below capacity, and capacity pools have at most one inbound resource
+///    `pool -> pool`, `pool -> drain`, `pool -> converter`, or
+///    `converter -> pool`, `"all"` is valid only on non-converter pulls, each
+///    pool has at most one outbound pull connection, each converter has exactly
+///    one inbound and one outbound resource connection, capacity pools start at
+///    or below capacity, and capacity pools have at most one inbound resource
 ///    connection.
 pub fn load_value(value: serde_json::Value) -> Result<Diagram, EngineError> {
     // Layer 1: JSON Schema validation (the primary structural gate).

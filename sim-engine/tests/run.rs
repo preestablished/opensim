@@ -119,6 +119,22 @@ const SOURCE_CAPACITY_SATURATION: &str = r#"{
   ]
 }"#;
 
+const CONVERTER_CHAIN: &str = r#"{
+  "version": 1,
+  "name": "converter chain",
+  "nodes": [
+    { "id": "tap", "type": "source", "activationMode": "automatic" },
+    { "id": "raw", "type": "pool", "label": "Raw", "showInChart": true, "resources": { "default": 0 } },
+    { "id": "conv", "type": "converter", "label": "Converter", "activationMode": "automatic" },
+    { "id": "product", "type": "pool", "label": "Product", "showInChart": true, "resources": { "default": 0 } }
+  ],
+  "connections": [
+    { "id": "fill", "kind": "resource", "originId": "tap", "targetId": "raw", "label": "2" },
+    { "id": "convert_in", "kind": "resource", "originId": "raw", "targetId": "conv", "label": "3" },
+    { "id": "convert_out", "kind": "resource", "originId": "conv", "targetId": "product", "label": "1" }
+  ]
+}"#;
+
 fn params(mode: &str, seed: u64, steps: u64) -> RunParams {
     RunParams {
         mode: mode.to_string(),
@@ -223,6 +239,60 @@ fn source_capacity_saturation_matches_sim_spec_golden() {
     let diagram = load(SOURCE_CAPACITY_SATURATION).unwrap();
     let result = run(&diagram, params("quick", 0, 5)).unwrap();
     assert_eq!(result.series()["pool"], vec![0, 2, 4, 5, 5, 5]);
+}
+
+#[test]
+fn converter_chain_matches_sim_spec_golden() {
+    let diagram = load(CONVERTER_CHAIN).unwrap();
+    let result = run(&diagram, params("quick", 0, 6)).unwrap();
+    assert_eq!(result.series()["raw"], vec![0, 2, 2, 2, 2, 2, 2]);
+    assert_eq!(result.series()["product"], vec![0, 0, 0, 1, 2, 2, 3]);
+}
+
+#[test]
+fn converter_waits_then_converts_from_carried_buffer() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "tap", "type": "source", "activationMode": "automatic" },
+            { "id": "raw", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "conv", "type": "converter", "activationMode": "automatic" },
+            { "id": "product", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "fill", "kind": "resource", "originId": "tap", "targetId": "raw", "label": "1" },
+            { "id": "in", "kind": "resource", "originId": "raw", "targetId": "conv", "label": "2" },
+            { "id": "out", "kind": "resource", "originId": "conv", "targetId": "product", "label": "5" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let result = run(&diagram, params("quick", 0, 4)).unwrap();
+    assert_eq!(result.series()["raw"], vec![0, 1, 1, 1, 1]);
+    assert_eq!(result.series()["product"], vec![0, 0, 0, 5, 5]);
+}
+
+#[test]
+fn converter_zero_input_rate_is_idle() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "raw", "type": "pool", "showInChart": true, "resources": { "default": 5 } },
+            { "id": "conv", "type": "converter", "activationMode": "automatic" },
+            { "id": "product", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "in", "kind": "resource", "originId": "raw", "targetId": "conv", "label": "0" },
+            { "id": "out", "kind": "resource", "originId": "conv", "targetId": "product", "label": "5" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let result = run(&diagram, params("quick", 0, 3)).unwrap();
+    assert_eq!(result.series()["raw"], vec![5, 5, 5, 5]);
+    assert_eq!(result.series()["product"], vec![0, 0, 0, 0]);
 }
 
 #[test]

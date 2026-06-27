@@ -12,10 +12,12 @@
 //!    cross-element uniqueness.
 //! 3. [`check_endpoints`] enforces the M1 referential constraints that pure JSON
 //!    Schema cannot express: every connection is `source -> pool`, `pool -> pool`,
-//!    or `pool -> drain`, `"all"` is valid only on pulls, bare dice labels
-//!    require `defaultDie`, self-loops are rejected, capacity pools start below
-//!    capacity, capacity pools have at most one inbound resource connection, and
-//!    each pool has at most one outbound pull connection.
+//!    `pool -> drain`, `pool -> converter`, or `converter -> pool`, `"all"` is
+//!    valid only on non-converter pulls, bare dice labels require `defaultDie`,
+//!    self-loops are rejected, capacity pools start below capacity, capacity
+//!    pools have at most one inbound resource connection, each pool has at most
+//!    one outbound pull connection, and each converter has exactly one inbound
+//!    and one outbound resource connection.
 //!
 //! ## Vendored schema
 //!
@@ -61,11 +63,12 @@ pub fn validate_schema(diagram: &Value) -> Result<(), EngineError> {
 }
 
 /// Enforce the M1 endpoint constraints: each connection must be `source -> pool`,
-/// `pool -> pool`, or `pool -> drain`; `"all"` is valid only for pull
-/// connections; bare dice labels require `defaultDie`; self-loops are rejected;
-/// capacity pools must start within capacity and have at most one inbound
-/// resource connection; and each pool can have at most one outbound pull
-/// connection.
+/// `pool -> pool`, `pool -> drain`, `pool -> converter`, or `converter -> pool`;
+/// `"all"` is valid only for non-converter pull connections; bare dice labels
+/// require `defaultDie`; self-loops are rejected; capacity pools must start
+/// within capacity and have at most one inbound resource connection; each pool
+/// can have at most one outbound pull connection; and each converter has exactly
+/// one inbound and one outbound resource connection.
 ///
 /// Collects every violation (rather than failing on the first) so a malformed
 /// diagram reports all its endpoint problems at once.
@@ -73,17 +76,26 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
     let mut violations = Vec::new();
     let mut outbound_pulls = BTreeMap::<&str, usize>::new();
     let mut capacity_pool_inbound = BTreeMap::<&str, usize>::new();
+    let mut converter_inbound = BTreeMap::<&str, usize>::new();
+    let mut converter_outbound = BTreeMap::<&str, usize>::new();
 
     for node in &diagram.nodes {
-        if let crate::model::Node::Pool(pool) = node {
-            if let Some(capacity) = pool.capacity {
-                if pool.resources.default > capacity {
-                    violations.push(format!(
-                        "pool '{}': initial resources.default {} exceeds capacity {}",
-                        pool.id, pool.resources.default, capacity
-                    ));
+        match node {
+            crate::model::Node::Pool(pool) => {
+                if let Some(capacity) = pool.capacity {
+                    if pool.resources.default > capacity {
+                        violations.push(format!(
+                            "pool '{}': initial resources.default {} exceeds capacity {}",
+                            pool.id, pool.resources.default, capacity
+                        ));
+                    }
                 }
             }
+            crate::model::Node::Converter(converter) => {
+                converter_inbound.entry(converter.id.as_str()).or_default();
+                converter_outbound.entry(converter.id.as_str()).or_default();
+            }
+            crate::model::Node::Source(_) | crate::model::Node::Drain(_) => {}
         }
     }
 
@@ -97,6 +109,15 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
 
         let origin = diagram.nodes.iter().find(|n| n.id() == c.origin_id);
         let target = diagram.nodes.iter().find(|n| n.id() == c.target_id);
+        if c.label == "all"
+            && (origin.is_some_and(|node| node.is_converter())
+                || target.is_some_and(|node| node.is_converter()))
+        {
+            violations.push(format!(
+                "connection {}: label \"all\" is not valid on converter connections",
+                c.id
+            ));
+        }
 
         match (origin, target) {
             (None, _) => violations.push(format!(
@@ -127,8 +148,20 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
             (Some(origin), Some(target)) if origin.is_pool() && target.is_drain() => {
                 *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
             }
+            (Some(origin), Some(target)) if origin.is_pool() && target.is_converter() => {
+                *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
+                *converter_inbound.entry(c.target_id.as_str()).or_default() += 1;
+            }
             (Some(origin), Some(target)) if origin.is_pool() && target.is_pool() => {
                 *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
+                if target_capacity(diagram, c.target_id.as_str()).is_some() {
+                    *capacity_pool_inbound
+                        .entry(c.target_id.as_str())
+                        .or_default() += 1;
+                }
+            }
+            (Some(origin), Some(target)) if origin.is_converter() && target.is_pool() => {
+                *converter_outbound.entry(c.origin_id.as_str()).or_default() += 1;
                 if target_capacity(diagram, c.target_id.as_str()).is_some() {
                     *capacity_pool_inbound
                         .entry(c.target_id.as_str())
@@ -154,6 +187,22 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
         if count > 1 {
             violations.push(format!(
                 "capacity pool '{pool_id}' has {count} inbound resource connections; at most one is allowed"
+            ));
+        }
+    }
+
+    for (converter_id, count) in converter_inbound {
+        if count != 1 {
+            violations.push(format!(
+                "converter '{converter_id}' has {count} inbound resource connections; exactly one is required"
+            ));
+        }
+    }
+
+    for (converter_id, count) in converter_outbound {
+        if count != 1 {
+            violations.push(format!(
+                "converter '{converter_id}' has {count} outbound resource connections; exactly one is required"
             ));
         }
     }
@@ -247,8 +296,8 @@ pub fn check_unique_connection_ids(diagram: &Diagram) -> Result<(), EngineError>
 mod tests {
     use super::*;
     use crate::model::{
-        ActivationMode, Connection, ConnectionKind, DrainNode, Node, PoolNode, Resources,
-        SourceNode,
+        ActivationMode, Connection, ConnectionKind, ConverterNode, DrainNode, Node, PoolNode,
+        Resources, SourceNode,
     };
 
     fn conn(id: &str) -> Connection {
@@ -301,6 +350,15 @@ mod tests {
         })
     }
 
+    fn converter(id: &str) -> Node {
+        Node::Converter(ConverterNode {
+            id: id.to_string(),
+            label: None,
+            activation_mode: ActivationMode::Automatic,
+            show_in_chart: None,
+        })
+    }
+
     fn endpoint_conn(id: &str, origin_id: &str, target_id: &str, label: &str) -> Connection {
         Connection {
             id: id.to_string(),
@@ -343,6 +401,25 @@ mod tests {
         Diagram {
             default_die: Some(6),
             ..endpoint_diagram(connections)
+        }
+    }
+
+    fn converter_endpoint_diagram(connections: Vec<Connection>) -> Diagram {
+        Diagram {
+            version: 1,
+            id: None,
+            name: None,
+            default_die: None,
+            nodes: vec![
+                source("src"),
+                pool("pool"),
+                pool("other_pool"),
+                pool("raw"),
+                converter("conv"),
+                drain("drain"),
+                drain("other_drain"),
+            ],
+            connections,
         }
     }
 
@@ -408,10 +485,12 @@ mod tests {
 
     #[test]
     fn endpoint_matrix_accepts_source_to_pool_pool_to_pool_and_pool_to_drain() {
-        let d = endpoint_diagram(vec![
+        let d = converter_endpoint_diagram(vec![
             endpoint_conn("fill", "src", "pool", "1"),
             endpoint_conn("transfer", "other_pool", "pool", "all"),
             endpoint_conn("empty", "pool", "drain", "all"),
+            endpoint_conn("convert_in", "raw", "conv", "2"),
+            endpoint_conn("convert_out", "conv", "other_pool", "1"),
         ]);
         assert!(check_endpoints(&d).is_ok());
     }
@@ -424,9 +503,15 @@ mod tests {
             ("drain", "other_drain"),
             ("drain", "src"),
             ("pool", "src"),
-            ("src", "src"),
+            ("src", "conv"),
+            ("conv", "drain"),
+            ("conv", "src"),
         ] {
-            let d = endpoint_diagram(vec![endpoint_conn("bad", origin, target, "1")]);
+            let d = if origin == "conv" || target == "conv" {
+                converter_endpoint_diagram(vec![endpoint_conn("bad", origin, target, "1")])
+            } else {
+                endpoint_diagram(vec![endpoint_conn("bad", origin, target, "1")])
+            };
             match check_endpoints(&d) {
                 Err(EngineError::Validation(v)) => assert!(
                     v.iter().any(|m| m.contains("not supported in M1")),
@@ -495,6 +580,49 @@ mod tests {
                 assert!(v.iter().any(|m| m.contains("at most one")), "got: {v:?}")
             }
             other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn converter_requires_exactly_one_inbound_and_one_outbound() {
+        let missing_out =
+            converter_endpoint_diagram(vec![endpoint_conn("in", "pool", "conv", "2")]);
+        match check_endpoints(&missing_out) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter()
+                    .any(|m| m.contains("exactly one") && m.contains("outbound")),
+                "got: {v:?}"
+            ),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+
+        let duplicate_in = converter_endpoint_diagram(vec![
+            endpoint_conn("in_a", "pool", "conv", "2"),
+            endpoint_conn("in_b", "other_pool", "conv", "2"),
+            endpoint_conn("out", "conv", "pool", "1"),
+        ]);
+        match check_endpoints(&duplicate_in) {
+            Err(EngineError::Validation(v)) => {
+                assert!(v.iter().any(|m| m.contains("2 inbound")), "got: {v:?}")
+            }
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn converter_rejects_all_on_input_or_output() {
+        for (id, origin, target) in [("in", "pool", "conv"), ("out", "conv", "other_pool")] {
+            let d = converter_endpoint_diagram(vec![
+                endpoint_conn(id, origin, target, "all"),
+                endpoint_conn("other", "conv", "other_pool", "1"),
+            ]);
+            match check_endpoints(&d) {
+                Err(EngineError::Validation(v)) => assert!(
+                    v.iter().any(|m| m.contains("not valid on converter")),
+                    "{origin}->{target} got: {v:?}"
+                ),
+                other => panic!("expected Validation for {origin}->{target}, got: {other:?}"),
+            }
         }
     }
 

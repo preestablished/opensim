@@ -257,6 +257,61 @@ fn loads_bathtub_with_drain_and_all_label() {
     assert_eq!(drain.initial_count(), None);
 }
 
+#[test]
+fn loads_converter_and_it_is_not_charted() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "raw", "type": "pool", "showInChart": true, "resources": { "default": 3 } },
+        { "id": "conv", "type": "converter", "activationMode": "automatic" },
+        { "id": "product", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "in", "kind": "resource", "originId": "raw", "targetId": "conv", "label": "2" },
+        { "id": "out", "kind": "resource", "originId": "conv", "targetId": "product", "label": "1" }
+      ]
+    }"#;
+    let d = load(diagram).expect("valid converter diagram loads");
+    let converter = d.nodes.iter().find(|n| n.id() == "conv").unwrap();
+    assert!(converter.is_converter());
+    assert!(!converter.show_in_chart());
+    assert_eq!(converter.initial_count(), None);
+}
+
+#[test]
+fn rejects_show_in_chart_true_on_converter() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "raw", "type": "pool", "resources": { "default": 3 } },
+        { "id": "conv", "type": "converter", "activationMode": "automatic", "showInChart": true },
+        { "id": "product", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "in", "kind": "resource", "originId": "raw", "targetId": "conv", "label": "2" },
+        { "id": "out", "kind": "resource", "originId": "conv", "targetId": "product", "label": "1" }
+      ]
+    }"#;
+    assert_schema_rejected(diagram);
+}
+
+#[test]
+fn rejects_converter_carrying_resources() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "raw", "type": "pool", "resources": { "default": 3 } },
+        { "id": "conv", "type": "converter", "activationMode": "automatic", "resources": { "default": 0 } },
+        { "id": "product", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "in", "kind": "resource", "originId": "raw", "targetId": "conv", "label": "2" },
+        { "id": "out", "kind": "resource", "originId": "conv", "targetId": "product", "label": "1" }
+      ]
+    }"#;
+    assert_schema_rejected(diagram);
+}
+
 // ---- Uniqueness rejection ----
 
 #[test]

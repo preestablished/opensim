@@ -15,10 +15,11 @@
 //!   baseline value is recorded (a pool's initial `resources["default"]`).
 //! - **Each executed step `t` in `1..=steps`** runs the two-phase cycle:
 //!   *snapshot* the current node values (reads come from this snapshot), resolve
-//!   eligibility (automatic sources and drains fire), *stage* each source's
-//!   accepted units onto its target pool and each pull out of its origin pool
-//!   (writes are staged, never observed mid-step), *commit* the staged deltas,
-//!   then *record* each `showInChart` node's committed value.
+//!   eligibility (automatic sources, drains, and converters fire), *stage* each
+//!   source's accepted units onto its target pool and each pull out of its
+//!   origin pool (writes are staged, never observed mid-step), resolve converter
+//!   production, *commit* the staged deltas, then *record* each `showInChart`
+//!   node's committed value.
 //!
 //! A recorded series therefore has exactly `steps + 1` entries (indices
 //! `0..=steps`). All arithmetic is integer.
@@ -117,6 +118,17 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             .cmp(right_conn.origin_id.as_bytes())
             .then_with(|| left_conn.id.as_bytes().cmp(right_conn.id.as_bytes()))
     });
+    let converter_outputs: BTreeMap<String, String> = diagram
+        .connections
+        .iter()
+        .filter(|conn| {
+            matches!(
+                node_states.get(conn.origin_id.as_str()),
+                Some(NodeState::Converter(_))
+            )
+        })
+        .map(|conn| (conn.origin_id.clone(), conn.target_id.clone()))
+        .collect();
 
     // Step 0: baseline, no firing.
     for id in &charted_ids {
@@ -132,7 +144,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             .iter()
             .filter_map(|(id, st)| match st {
                 NodeState::Pool(p) => Some((id.clone(), p.value())),
-                NodeState::Source(_) | NodeState::Drain(_) => None,
+                NodeState::Source(_) | NodeState::Drain(_) | NodeState::Converter(_) => None,
             })
             .collect();
         let env = SnapshotEnv::new(&snapshot, diagram.default_die);
@@ -171,6 +183,27 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                                 origin.stage_outbound(requested);
                             }
                         }
+                        Some(NodeState::Converter(_)) => {
+                            if let FlowRate::Fixed(rate) = rate {
+                                let input_rate = u64::try_from(rate).unwrap_or(0);
+                                let pulled = if input_rate == 0 {
+                                    0
+                                } else {
+                                    input_rate.min(available)
+                                };
+                                if let Some(NodeState::Pool(origin)) =
+                                    node_states.get_mut(conn.origin_id.as_str())
+                                {
+                                    origin.stage_outbound(pulled);
+                                }
+                                if let Some(NodeState::Converter(converter)) =
+                                    node_states.get_mut(conn.target_id.as_str())
+                                {
+                                    converter.stage_input_rate(input_rate);
+                                    converter.accept_pulled(pulled);
+                                }
+                            }
+                        }
                         Some(NodeState::Pool(target_state)) => {
                             let accepted = requested.min(free_space_for_pool(
                                 target_state,
@@ -195,6 +228,18 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                         Some(NodeState::Source(_)) | None => {}
                     }
                 }
+                Some(NodeState::Converter(_)) => {
+                    let output_rate = match rate {
+                        FlowRate::Fixed(rate) => u64::try_from(rate).unwrap_or(0),
+                        FlowRate::All => 0,
+                        _ => 0,
+                    };
+                    if let Some(NodeState::Converter(converter)) =
+                        node_states.get_mut(conn.origin_id.as_str())
+                    {
+                        converter.stage_output_rate(output_rate);
+                    }
+                }
                 // A validated diagram always has supported endpoints.
                 // Missing/drain origins are reachable only on hand-constructed
                 // unvalidated input and stage nothing.
@@ -202,10 +247,35 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             }
         }
 
+        // Converter production is keyed by converter node, not output-connection
+        // visitation. This preserves global flow-rate draw order while making
+        // pull -> convert -> produce independent of origin-id sorting.
+        let converter_ids: Vec<String> = node_states
+            .iter()
+            .filter_map(|(id, st)| match st {
+                NodeState::Converter(_) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for converter_id in converter_ids {
+            let requested = match node_states.get_mut(converter_id.as_str()) {
+                Some(NodeState::Converter(converter)) => converter.produce_and_commit(),
+                _ => 0,
+            };
+            let Some(target_id) = converter_outputs.get(converter_id.as_str()) else {
+                continue;
+            };
+            let accepted = requested.min(free_space(&node_states, &snapshot, target_id));
+            if let Some(NodeState::Pool(target)) = node_states.get_mut(target_id.as_str()) {
+                target.stage_inbound(accepted);
+            }
+        }
+
         // Commit staged deltas into pool state.
         for st in node_states.values_mut() {
-            if let NodeState::Pool(p) = st {
-                p.commit();
+            match st {
+                NodeState::Pool(p) => p.commit(),
+                NodeState::Source(_) | NodeState::Drain(_) | NodeState::Converter(_) => {}
             }
         }
 
