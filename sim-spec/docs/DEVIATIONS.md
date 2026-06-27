@@ -17,7 +17,7 @@ the `sim-conform` crate (`crates/sim-conform`), with:
 - `validate` — schema + referential + fixture self-consistency checks;
 - `conform` — drives an engine adapter and diffs its per-step series against a
   fixture's `expect.series` (exact, key-set-strict);
-- a frozen **engine-adapter JSON boundary** (`docs/contract-m1.md` §4); and
+- a frozen **engine-adapter JSON boundary** (`docs/contract-m1.md` §5); and
 - a **built-in reference adapter** that computes the series independently from
   the diagram.
 

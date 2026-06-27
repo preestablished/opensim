@@ -1,0 +1,16 @@
+{
+  "name": "dice d6 source",
+  "description": "A source rolls D6 each step and pushes the result into a charted pool.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "src", "type": "source", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "D6" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 5 },
+  "expect": { "series": { "pool": [0, 2, 3, 5, 10, 12] } }
+}

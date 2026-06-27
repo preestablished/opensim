@@ -1,0 +1,18 @@
+{
+  "name": "dice draw order mixed",
+  "description": "A D6 drain pull and D6 source push pin one global draw order across endpoint categories.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 10 } },
+      { "id": "drain", "type": "drain", "activationMode": "automatic" },
+      { "id": "src", "type": "source", "activationMode": "automatic" }
+    ],
+    "connections": [
+      { "id": "c1", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "D6" },
+      { "id": "c2", "kind": "resource", "originId": "src", "targetId": "pool", "label": "D6" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 2 },
+  "expect": { "series": { "pool": [10, 9, 12] } }
+}

@@ -2,7 +2,8 @@
 
 **Status:** normative for Milestone 1 (M1).
 **Companion:** `docs/contract-m1.md` (step-index convention §1, M1 step semantic
-§2, field table §3, engine-adapter JSON contract §4) and
+§2, field table §3, deterministic dice contract §4, engine-adapter JSON contract
+§5) and
 `schema/diagram.schema.json` (the `diagram` object's schema).
 
 A **fixture** is a single JSON file that pairs an input diagram and its run
@@ -15,7 +16,7 @@ runner consumes:
   correct.
 - `conform <fixture> --engine <adapter>` runs the fixture's `diagram` + `run`
   through an engine adapter and diffs the adapter's actual series against
-  `expect.series`, exactly and key-set-strictly (`docs/contract-m1.md` §4).
+  `expect.series`, exactly and key-set-strictly (`docs/contract-m1.md` §5).
 
 One fixture = one JSON object with exactly the five top-level keys below. A
 fixture is a single UTF-8 `.json` file containing **exactly one** fixture object
@@ -61,8 +62,8 @@ runner MAY reject unknown top-level keys; at minimum it does not interpret them.
 
 | Field | Required | Type | Meaning |
 |-------|:--------:|------|---------|
-| `mode` | yes | string, const `"quick"` | Execution mode. M1 supports only `"quick"` — headless single deterministic play (`docs/contract-m1.md` §4). |
-| `seed` | yes | integer ≥ 0 | PRNG seed, recorded and passed to the adapter verbatim. **M1 has no randomness, so `seed` does not affect output** — a conforming adapter returns identical series for any seed. |
+| `mode` | yes | string, const `"quick"` | Execution mode. M1 supports only `"quick"` — headless single deterministic play (`docs/contract-m1.md` §5). |
+| `seed` | yes | integer ≥ 0 | PRNG seed, recorded and passed to the adapter verbatim. Random labels consume this seed through the deterministic dice contract; fixed/`"all"`-only diagrams are seed-independent. |
 | `steps` | yes | integer ≥ 0 | `N`, the number of **executed** steps (steps `1..N`). |
 
 ### `expect` object
@@ -180,7 +181,7 @@ integers ✓.
 
 ## Relationship to the adapter contract
 
-`expect.series` and the adapter's stdout `series` (`docs/contract-m1.md` §4) have
+`expect.series` and the adapter's stdout `series` (`docs/contract-m1.md` §5) have
 the **same shape and the same key-set**. `conform` feeds the adapter exactly
 `{ "diagram": <diagram>, "run": <run> }` (never `expect`) and then diffs the
 adapter's `series` against `expect.series` element-for-element with no tolerance.

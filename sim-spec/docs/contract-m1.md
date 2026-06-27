@@ -21,9 +21,9 @@ extension adds `drain` nodes reached from pools by pool-to-drain `resource`
 connections whose flow-rate label is either a non-negative integer string or the
 literal string `"all"`. The capacity/overflow extension adds pool-to-pool pull
 connections and optional pool capacity with block/drain overflow. Anything
-beyond that slice (other node types, other label forms, colors beyond the
-implicit default, state connections, randomness) is **out of scope** and must not
-be pre-authored.
+beyond that slice (other node types, label forms other than integers/`"all"`/
+dice, colors beyond the implicit default, state connections, `flowMode`) is
+**out of scope** and must not be pre-authored.
 
 ---
 
@@ -56,8 +56,8 @@ M1 uses only the directly-observable subset of the two-phase synchronous step
 model from `02-simulation-engine.md`. M1 supports the original `source → pool`
 topology, the bathtub topology `source → pool → drain`, and pool-to-pool pull
 connections with optional capacity on pools. It still has no multi-inbound
-capacity contention and no randomness. The step model is therefore still a small
-snapshot/stage/commit subset:
+capacity contention. The step model is therefore still a small snapshot/stage/
+commit subset:
 
 **Step 0 (baseline, no firing).**
 Record each charted node's initial value. For the M1 `pool`, that is the sum of
@@ -74,9 +74,9 @@ its initial `resources` counts (= `resources["default"]`, see §3).
 3. A firing **`source`** is **push-out only** with an **unlimited internal
    supply** — it never depletes and never stalls. For each of its outgoing
    `resource` connections, it emits exactly `r` units into the connection's
-   target, where `r` is the connection's integer flow rate (the parsed `label`,
-   see §3). In M1 each source output targets a pool, and `"all"` is not a valid
-   source-to-pool label.
+   target, where `r` is the connection's evaluated flow rate (the parsed
+   `label`, see §3 and §4). In M1 each source output targets a pool, and `"all"`
+   is not a valid source-to-pool label.
 4. A **pull connection** is either pool-to-drain or pool-to-pool. It evaluates
    the connection's flow-rate label against the **origin pool's start-of-step
    snapshot**:
@@ -105,10 +105,10 @@ A pool's **value at any step** is defined as the **sum of its per-color
 pool's value equals `resources["default"]`. A drain has no chartable value series
 in M1.
 
-**Determinism.** M1 has no random label forms, so the run is fully deterministic.
-`run.seed` is **recorded but does not affect output** — a conforming adapter must
-produce identical series regardless of the seed value. The conformance diff is
-**exact** (no numeric tolerance).
+**Determinism.** M1 includes dice labels, so `run.seed` is behaviorally
+significant. A conforming adapter must produce byte-identical dice streams from
+the same seed using the PRNG, die roll, and draw order pinned in §4. The
+conformance diff is **exact** (no numeric tolerance).
 
 ### Worked instance — tap & bucket
 
@@ -245,6 +245,7 @@ shape. Node and connection objects are held in two arrays under the fixed keys
 | `connections` | yes | array of **Resource connection** objects | All connections. |
 | `id` | no | string | Diagram id; ignored by the M1 step semantic if present. |
 | `name` | no | string | Human diagram name; ignored by the step semantic. |
+| `defaultDie` | no | integer, minimum `1` | Diagram-level default faces used by bare dice labels such as `"D"` and `"2D"`. Required by `validate` when a dice label omits explicit faces. |
 
 **Version decision for Drain bathtub additions.** Drain nodes, pool-to-drain
 resource connections, and the `"all"` flow-rate label are additive to the
@@ -311,20 +312,22 @@ equals `targetId` is a rejected self-loop. The valid endpoint/label combinations
 are:
 
 - **source-to-pool:** `label` must be a non-negative integer string matching
-  `^(0|[1-9][0-9]*)$`; `"all"` is invalid on source output because a source has
-  unlimited supply.
+  `^(0|[1-9][0-9]*)$` or a dice form; `"all"` is invalid on source output
+  because a source has unlimited supply.
 - **pool-to-drain** and **pool-to-pool:** `label` may be either a non-negative integer string matching
-  `^(0|[1-9][0-9]*)$` or the literal string `"all"`.
+  `^(0|[1-9][0-9]*)$`, the literal string `"all"`, or a dice form.
 
 For schema implementation, the copy-pasteable broad M1 label pattern is
-`^(0|[1-9][0-9]*|all)$`. JSON Schema owns the closed object shapes, node type
-enum, connection kind, and broad label syntax. `validate.rs` owns the
-value-based checks that require resolved ids: ids must exist, referenced node
-types must match one of the valid endpoint pairs, self-loops are rejected,
-`"all"` must be rejected unless the resolved endpoint pair is a pull, each pool
-may have **at most one** outbound pull resource connection, each capacity pool may
-have **at most one** inbound resource connection, and initial resources must not
-exceed declared capacity.
+`^(0|[1-9][0-9]*|all|([1-9][0-9]*)?D([1-9][0-9]*)?)$`. JSON Schema owns the
+closed object shapes, node type enum, connection kind, and broad label syntax.
+`validate.rs` owns the value-based checks that require resolved ids: node ids
+and connection ids must be unique, ids must exist, referenced node types must
+match one of the valid endpoint pairs, self-loops are rejected, `"all"` must be
+rejected unless the resolved endpoint pair is a pull, bare dice labels with no
+explicit faces require top-level `defaultDie`, each pool may have **at most one**
+outbound pull resource connection, each capacity pool may have **at most one**
+inbound resource connection, and initial resources must not exceed declared
+capacity.
 
 ### M1 topology cardinality
 
@@ -350,11 +353,12 @@ connection. `validate.rs` owns these cardinality and reachability checks because
 JSON Schema cannot prove them by id reference.
 
 **The flow-rate `label` is a JSON string, not a JSON number.** It is either the
-literal `"all"` or a non-negative integer string matching `^(0|[1-9][0-9]*)$`
-(no leading zeros except the literal `"0"`; no sign; no fraction). Implementors
-parse an integer label to obtain the fixed rate `r`; `"all"` means the full
-start-of-step snapshot available at the origin pool and is valid for
-pull connections. Source-to-pool `"all"` is invalid. This deliberately
+literal `"all"`, a non-negative integer string matching `^(0|[1-9][0-9]*)$`, or
+a dice form matching `([1-9][0-9]*)?D([1-9][0-9]*)?` (no leading zeros; no sign;
+no fraction). Implementors parse an integer label to obtain the fixed rate `r`;
+`"all"` means the full start-of-step snapshot available at the origin pool and
+is valid for pull connections. Dice labels are valid on every supported endpoint
+pair. Source-to-pool `"all"` is invalid. This deliberately
 matches the canonical raw-text `label` field in `04`/`05`/`10` and **reserves the
 seam** where a future `sim-expression` grammar widens the label to full
 expressions. Moving from string→number later would be a breaking schema change,
@@ -425,7 +429,99 @@ inbound connection to a capacity pool.
 
 ---
 
-## 4. Engine-adapter JSON contract (frozen)
+## 4. Deterministic dice contract
+
+The run PRNG is **SplitMix64**, seeded with `state = run.seed`. There is one
+generator per run and it is consumed only by random labels. `next_u64()` is:
+
+1. `state = state.wrapping_add(0x9E3779B97F4A7C15)`
+2. `z = state`
+3. `z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9)`
+4. `z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB)`
+5. return `z ^ (z >> 31)`
+
+The seed-0 known-answer vector is:
+
+```text
+e220a8397b1dcdaf, 6e789e6aa1b965f4, 06c45d188009454f, f88bb8a8724c81ec
+```
+
+An unbiased die roll `roll(rng, faces)` returns an integer in `1..=faces` by
+modulo rejection:
+
+1. `n = faces`
+2. `rem = 2^64 mod n`, equivalently `((u64::MAX % n) + 1) % n`
+3. draw `x = next_u64()`
+4. accept when `x <= u64::MAX - rem`, returning `(x % n) + 1`
+5. otherwise redraw
+
+Dice label forms:
+
+- `"Dx"` rolls one `x`-faced die.
+- `"yDx"` rolls `y` dice left-to-right and sums them.
+- `"D"` and `"yD"` use top-level `defaultDie` as the face count.
+
+Known-answer roll vectors for `seed: 0`:
+
+| Label | Rolls |
+|-------|-------|
+| `D6` | `[2, 1, 2, 5, 2, 1, 6, 3]` |
+| `D20` | `[16, 1, 20, 5, 8, 11, 14, 1]` |
+| `2D6` | `[3, 7, 3, 9, 9, 7]` |
+
+Within each executed step, random labels draw in ascending origin `node.id`,
+then ascending `connection.id`, with both ids compared bytewise/
+lexicographically. This is one global order across endpoint categories: source
+pushes, drain pulls, and pool-to-pool pulls are not grouped separately for
+random draw purposes. A single label consumes its draws left-to-right (`2D6`
+draws twice). Fixed integer labels and `"all"` labels draw nothing.
+
+### Worked instance — `D6` source
+
+Seed `0`, source label `D6`, pool starts at `0`, and `run.steps = 5`:
+
+| step | roll | pool value |
+|-----:|-----:|-----------:|
+| 0 | baseline | 0 |
+| 1 | 2 | 2 |
+| 2 | 1 | 3 |
+| 3 | 2 | 5 |
+| 4 | 5 | 10 |
+| 5 | 2 | 12 |
+
+Pool series = **`[0, 2, 3, 5, 10, 12]`**.
+
+### Worked instance — `2D6` source
+
+Seed `0`, source label `2D6`, pool starts at `0`, and `run.steps = 4`:
+
+| step | rolls | sum | pool value |
+|-----:|-------|----:|-----------:|
+| 0 | baseline | 0 | 0 |
+| 1 | 2, 1 | 3 | 3 |
+| 2 | 2, 5 | 7 | 10 |
+| 3 | 2, 1 | 3 | 13 |
+| 4 | 6, 3 | 9 | 22 |
+
+Pool series = **`[0, 3, 10, 13, 22]`**.
+
+### Worked instance — draw order across categories
+
+Seed `0`, pool starts at `10`, drain pull `c1: "D6"` originates at node
+`"pool"`, and source push `c2: "D6"` originates at node `"src"`. Because
+`"pool"` sorts before `"src"`, the drain draws before the source each step:
+
+| step | drain roll | source roll | pool value |
+|-----:|-----------:|------------:|-----------:|
+| 0 | baseline | baseline | 10 |
+| 1 | 2 | 1 | 9 |
+| 2 | 2 | 5 | 12 |
+
+Pool series = **`[10, 9, 12]`**.
+
+---
+
+## 5. Engine-adapter JSON contract (frozen)
 
 The conformance runner checks an engine by driving an **adapter**: a subprocess
 that reads JSON on stdin and writes JSON on stdout, so an engine in **any**
@@ -478,9 +574,10 @@ The **same shape** as a fixture's `expect.series`:
 
 ### Determinism restated
 
-Because M1 has no randomness, an adapter must return the same `series` for any
-`seed`. `seed` is part of the contract (recorded, passed through) but does not
-influence M1 output.
+For diagrams with random labels, an adapter must return the same `series` for
+the same `seed`, PRNG algorithm, roll algorithm, and draw order. For diagrams
+with no random labels, fixed labels and `"all"` consume no draws, so the output
+is independent of `seed`.
 
 ### Failure signaling
 
@@ -498,8 +595,8 @@ fixtures.
 
 If any proposed M1 work would introduce another node type beyond `source`,
 `pool`, and `drain`; another flow-rate label form beyond non-negative integer
-strings and `"all"`; multi-inbound capacity contention; additional colors; state
-connections; or random behavior, it does **not** belong to M1 — drop it. The
+strings, `"all"`, and dice; multi-inbound capacity contention; additional colors;
+state connections; or non-dice random behavior, it does **not** belong to M1 — drop it. The
 surface grows one small behavior slice at a time, in lockstep with the engine
 that implements it, so the conformance suite stays green and meaningful. Changes
 to anything pinned in this document require a deliberate edit plus a

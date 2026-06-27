@@ -1,0 +1,17 @@
+{
+  "name": "dice bare d",
+  "description": "A source rolls bare D using diagram.defaultDie and pushes the result into a charted pool.",
+  "diagram": {
+    "version": 1,
+    "defaultDie": 6,
+    "nodes": [
+      { "id": "src", "type": "source", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "D" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 5 },
+  "expect": { "series": { "pool": [0, 2, 3, 5, 10, 12] } }
+}

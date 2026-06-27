@@ -11,10 +11,10 @@
 //! (sum of `resources`); for each executed step `t ≥ 1`, every automatic source
 //! fires and pushes its outgoing connection's integer flow-rate `r` into the
 //! target pool, and every pull connection reads from the origin pool's
-//! start-of-step snapshot. Integer pull labels move `min(r, snapshot)`, and
-//! `"all"` moves the full snapshot. Capacity limits clamp accepted inbound;
-//! drain overflow destroys excess from a pool-to-pool origin. The connection
-//! `label` is a JSON **string** (e.g. `"1"` or `"all"`).
+//! start-of-step snapshot. Resource labels are evaluated fresh each step. Dice
+//! labels draw from the run PRNG in the normative connection order; fixed labels
+//! and `"all"` draw nothing. Capacity limits clamp accepted inbound; drain
+//! overflow destroys excess from a pool-to-pool origin.
 
 // Constructed by `conform` (sim-spec-kkq) for `--engine reference`; until then it
 // is only exercised by tests.
@@ -33,13 +33,13 @@ impl Adapter for ReferenceAdapter {
         let diagram: Diagram = serde_json::from_value(input.diagram.clone()).map_err(|e| {
             AdapterError::Protocol(format!("reference adapter: cannot read diagram: {e}"))
         })?;
-        simulate(&diagram, input.run.steps)
+        simulate(&diagram, input.run.steps, input.run.seed)
     }
 }
 
 /// Apply the M1 step semantic to `diagram` for `steps` executed steps, returning
 /// the per-step series for exactly the `showInChart` nodes.
-fn simulate(diagram: &Diagram, steps: u64) -> Result<AdapterOutput, AdapterError> {
+fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, AdapterError> {
     // Current held value of every pool (charted or not), id -> value.
     let mut value: BTreeMap<&str, i64> = BTreeMap::new();
     let mut pool_limits: BTreeMap<&str, PoolLimit> = BTreeMap::new();
@@ -65,73 +65,69 @@ fn simulate(diagram: &Diagram, steps: u64) -> Result<AdapterOutput, AdapterError
         }
     }
 
-    // Pre-resolve supported M1 connections once. Validation owns endpoint
-    // rejection; the adapter focuses on the behavior it can execute.
-    let mut source_pushes: Vec<(&str, i64)> = Vec::new();
-    let mut drain_pulls: Vec<(&str, PullRate)> = Vec::new();
-    let mut pool_pulls: Vec<(&str, &str, PullRate)> = Vec::new();
-    for conn in &diagram.connections {
-        let origin = diagram.nodes.iter().find(|n| n.id() == conn.origin_id);
-        let target = diagram.nodes.iter().find(|n| n.id() == conn.target_id);
-
-        match (origin, target) {
-            (Some(origin), Some(Node::Pool(_))) if is_automatic_source(origin) => {
-                source_pushes.push((conn.target_id.as_str(), parse_integer_rate(&conn.label)?));
-            }
-            (Some(Node::Pool(_)), Some(target)) if is_automatic_drain(target) => {
-                drain_pulls.push((conn.origin_id.as_str(), parse_pull_rate(&conn.label)?));
-            }
-            (Some(Node::Pool(_)), Some(Node::Pool(_))) => {
-                pool_pulls.push((
-                    conn.origin_id.as_str(),
-                    conn.target_id.as_str(),
-                    parse_pull_rate(&conn.label)?,
-                ));
-            }
-            _ => {}
-        }
-    }
+    let mut ordered_connections: Vec<_> = diagram.connections.iter().collect();
+    ordered_connections.sort_by(|a, b| {
+        a.origin_id
+            .as_bytes()
+            .cmp(b.origin_id.as_bytes())
+            .then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
+    });
+    let mut rng = SplitMix64::new(seed);
 
     for _step in 0..steps {
         let snapshot = value.clone();
         let mut inbound: BTreeMap<&str, i64> = BTreeMap::new();
         let mut outbound: BTreeMap<&str, i64> = BTreeMap::new();
 
-        for &(target, rate) in &source_pushes {
-            if snapshot.contains_key(target) {
-                let accepted = accepted_by_target(target, rate, &snapshot, &pool_limits);
-                let total = inbound.entry(target).or_default();
-                *total = total.saturating_add(accepted);
+        for conn in &ordered_connections {
+            let origin = diagram.nodes.iter().find(|n| n.id() == conn.origin_id);
+            let target = diagram.nodes.iter().find(|n| n.id() == conn.target_id);
+
+            match (origin, target) {
+                (Some(origin), Some(Node::Pool(_))) if is_automatic_source(origin) => {
+                    let rate = evaluate_push_rate(&conn.label, diagram.default_die, &mut rng)?;
+                    if snapshot.contains_key(conn.target_id.as_str()) {
+                        let accepted =
+                            accepted_by_target(&conn.target_id, rate, &snapshot, &pool_limits);
+                        let total = inbound.entry(conn.target_id.as_str()).or_default();
+                        *total = total.saturating_add(accepted);
+                    }
+                }
+                (Some(Node::Pool(_)), Some(target)) if is_automatic_drain(target) => {
+                    if let Some(available) = snapshot.get(conn.origin_id.as_str()).copied() {
+                        let rate = evaluate_pull_rate(&conn.label, diagram.default_die, &mut rng)?;
+                        let pulled = requested_pull(rate, available);
+                        let total = outbound.entry(conn.origin_id.as_str()).or_default();
+                        *total = total.saturating_add(pulled);
+                    }
+                }
+                (Some(Node::Pool(_)), Some(Node::Pool(_))) => {
+                    let Some(available) = snapshot.get(conn.origin_id.as_str()).copied() else {
+                        continue;
+                    };
+                    if !snapshot.contains_key(conn.target_id.as_str()) {
+                        continue;
+                    }
+
+                    let rate = evaluate_pull_rate(&conn.label, diagram.default_die, &mut rng)?;
+                    let requested = requested_pull(rate, available);
+                    let accepted =
+                        accepted_by_target(&conn.target_id, requested, &snapshot, &pool_limits);
+                    let origin_loss = match pool_limits
+                        .get(conn.target_id.as_str())
+                        .map(|limit| limit.overflow)
+                    {
+                        Some(OverflowAction::Drain) => requested,
+                        _ => accepted,
+                    };
+
+                    let outbound_total = outbound.entry(conn.origin_id.as_str()).or_default();
+                    *outbound_total = outbound_total.saturating_add(origin_loss);
+                    let inbound_total = inbound.entry(conn.target_id.as_str()).or_default();
+                    *inbound_total = inbound_total.saturating_add(accepted);
+                }
+                _ => {}
             }
-        }
-
-        for &(origin, rate) in &drain_pulls {
-            if let Some(available) = snapshot.get(origin).copied() {
-                let pulled = requested_pull(rate, available);
-                let total = outbound.entry(origin).or_default();
-                *total = total.saturating_add(pulled);
-            }
-        }
-
-        for &(origin, target, rate) in &pool_pulls {
-            let Some(available) = snapshot.get(origin).copied() else {
-                continue;
-            };
-            if !snapshot.contains_key(target) {
-                continue;
-            }
-
-            let requested = requested_pull(rate, available);
-            let accepted = accepted_by_target(target, requested, &snapshot, &pool_limits);
-            let origin_loss = match pool_limits.get(target).map(|limit| limit.overflow) {
-                Some(OverflowAction::Drain) => requested,
-                _ => accepted,
-            };
-
-            let outbound_total = outbound.entry(origin).or_default();
-            *outbound_total = outbound_total.saturating_add(origin_loss);
-            let inbound_total = inbound.entry(target).or_default();
-            *inbound_total = inbound_total.saturating_add(accepted);
         }
 
         for (pool_id, current) in value.iter_mut() {
@@ -253,12 +249,150 @@ fn is_canonical_integer_label(label: &str) -> bool {
     }
 }
 
-/// Parse a drain pull label. `"all"` is distinct from fixed integer flow rates.
-fn parse_pull_rate(label: &str) -> Result<PullRate, AdapterError> {
+fn evaluate_push_rate(
+    label: &str,
+    default_die: Option<i64>,
+    rng: &mut SplitMix64,
+) -> Result<i64, AdapterError> {
+    if let Some(dice) = parse_dice_label(label, default_die)? {
+        dice.roll(rng)
+    } else {
+        parse_integer_rate(label)
+    }
+}
+
+/// Evaluate a pull label. `"all"` is distinct from fixed integer flow rates.
+fn evaluate_pull_rate(
+    label: &str,
+    default_die: Option<i64>,
+    rng: &mut SplitMix64,
+) -> Result<PullRate, AdapterError> {
     if label == "all" {
         Ok(PullRate::All)
+    } else if let Some(dice) = parse_dice_label(label, default_die)? {
+        dice.roll(rng).map(PullRate::Fixed)
     } else {
         parse_integer_rate(label).map(PullRate::Fixed)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DiceLabel {
+    count: u64,
+    faces: u64,
+}
+
+impl DiceLabel {
+    fn roll(self, rng: &mut SplitMix64) -> Result<i64, AdapterError> {
+        let mut sum = 0i64;
+        for _ in 0..self.count {
+            let value = roll_die(rng, self.faces)?;
+            sum = sum.checked_add(value).ok_or_else(|| {
+                AdapterError::Protocol("reference adapter: dice roll overflow".to_string())
+            })?;
+        }
+        Ok(sum)
+    }
+}
+
+fn parse_dice_label(
+    label: &str,
+    default_die: Option<i64>,
+) -> Result<Option<DiceLabel>, AdapterError> {
+    let Some(d_pos) = label.find('D') else {
+        return Ok(None);
+    };
+    if label[d_pos + 1..].contains('D') {
+        return Err(AdapterError::Protocol(format!(
+            "reference adapter: invalid flow-rate label '{label}'"
+        )));
+    }
+
+    let count = if d_pos == 0 {
+        1
+    } else {
+        parse_positive_u64(label, &label[..d_pos])?
+    };
+    let faces = if d_pos + 1 == label.len() {
+        let Some(default_die) = default_die else {
+            return Err(AdapterError::Protocol(format!(
+                "reference adapter: dice label '{label}' requires diagram.defaultDie"
+            )));
+        };
+        u64::try_from(default_die).map_err(|_| {
+            AdapterError::Protocol(format!(
+                "reference adapter: invalid diagram.defaultDie {default_die}"
+            ))
+        })?
+    } else {
+        parse_positive_u64(label, &label[d_pos + 1..])?
+    };
+    if faces == 0 {
+        return Err(AdapterError::Protocol(format!(
+            "reference adapter: dice label '{label}' has zero faces"
+        )));
+    }
+
+    Ok(Some(DiceLabel { count, faces }))
+}
+
+fn parse_positive_u64(label: &str, value: &str) -> Result<u64, AdapterError> {
+    if !is_canonical_positive_integer(value) {
+        return Err(AdapterError::Protocol(format!(
+            "reference adapter: invalid flow-rate label '{label}'"
+        )));
+    }
+    let parsed = value.parse::<u64>().map_err(|e| {
+        AdapterError::Protocol(format!(
+            "reference adapter: invalid flow-rate label '{label}': {e}"
+        ))
+    })?;
+    if parsed == 0 {
+        return Err(AdapterError::Protocol(format!(
+            "reference adapter: invalid flow-rate label '{label}'"
+        )));
+    }
+    Ok(parsed)
+}
+
+fn is_canonical_positive_integer(value: &str) -> bool {
+    match value.as_bytes() {
+        [first, rest @ ..] if (b'1'..=b'9').contains(first) => {
+            rest.iter().all(|b| b.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+struct SplitMix64 {
+    state: u64,
+}
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
+    }
+}
+
+fn roll_die(rng: &mut SplitMix64, faces: u64) -> Result<i64, AdapterError> {
+    let rem = ((u64::MAX % faces) + 1) % faces;
+    let accept_max = u64::MAX - rem;
+    loop {
+        let x = rng.next_u64();
+        if x <= accept_max {
+            let value = (x % faces) + 1;
+            return i64::try_from(value).map_err(|_| {
+                AdapterError::Protocol("reference adapter: dice roll exceeds i64".to_string())
+            });
+        }
     }
 }
 
@@ -424,6 +558,15 @@ mod tests {
     #[test]
     fn leading_zero_source_label_is_protocol_error() {
         let diagram = tap_and_bucket("01", 0, true);
+        match ReferenceAdapter.run(&input(diagram, 1)) {
+            Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
+            other => panic!("expected Protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn leading_zero_dice_label_is_protocol_error() {
+        let diagram = tap_and_bucket("02D6", 0, true);
         match ReferenceAdapter.run(&input(diagram, 1)) {
             Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
             other => panic!("expected Protocol error, got {other:?}"),
@@ -599,5 +742,73 @@ mod tests {
         diagram["nodes"][1]["capacity"] = serde_json::json!(5);
         let out = ReferenceAdapter.run(&input(diagram, 5)).unwrap();
         assert_eq!(out.series["pool"], vec![0, 2, 4, 5, 5, 5]);
+    }
+
+    #[test]
+    fn splitmix64_seed_zero_known_answer_vector() {
+        let mut rng = SplitMix64::new(0);
+        let values: Vec<u64> = (0..4).map(|_| rng.next_u64()).collect();
+        assert_eq!(
+            values,
+            vec![
+                0xe220a8397b1dcdaf,
+                0x6e789e6aa1b965f4,
+                0x06c45d188009454f,
+                0xf88bb8a8724c81ec,
+            ]
+        );
+    }
+
+    #[test]
+    fn roll_known_answer_vectors() {
+        let mut d6 = SplitMix64::new(0);
+        let d6_values: Vec<i64> = (0..8).map(|_| roll_die(&mut d6, 6).unwrap()).collect();
+        assert_eq!(d6_values, vec![2, 1, 2, 5, 2, 1, 6, 3]);
+
+        let mut d20 = SplitMix64::new(0);
+        let d20_values: Vec<i64> = (0..8).map(|_| roll_die(&mut d20, 20).unwrap()).collect();
+        assert_eq!(d20_values, vec![16, 1, 20, 5, 8, 11, 14, 1]);
+
+        let mut two_d6 = SplitMix64::new(0);
+        let two_d6_values: Vec<i64> = (0..6)
+            .map(|_| roll_die(&mut two_d6, 6).unwrap() + roll_die(&mut two_d6, 6).unwrap())
+            .collect();
+        assert_eq!(two_d6_values, vec![3, 7, 3, 9, 9, 7]);
+    }
+
+    #[test]
+    fn dice_source_draws_fresh_value_each_step() {
+        let out = ReferenceAdapter
+            .run(&input(tap_and_bucket("D6", 0, true), 5))
+            .unwrap();
+        assert_eq!(out.series["pool"], vec![0, 2, 3, 5, 10, 12]);
+    }
+
+    #[test]
+    fn bare_d_uses_default_die() {
+        let mut diagram = tap_and_bucket("D", 0, true);
+        diagram["defaultDie"] = serde_json::json!(6);
+        let out = ReferenceAdapter.run(&input(diagram, 5)).unwrap();
+        assert_eq!(out.series["pool"], vec![0, 2, 3, 5, 10, 12]);
+    }
+
+    #[test]
+    fn dice_draw_order_is_origin_then_connection_id() {
+        let diagram = serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "sa", "type": "source", "activationMode": "automatic" },
+                { "id": "sb", "type": "source", "activationMode": "automatic" },
+                { "id": "poolA", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+                { "id": "poolB", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+            ],
+            "connections": [
+                { "id": "c1", "kind": "resource", "originId": "sa", "targetId": "poolA", "label": "D6" },
+                { "id": "c2", "kind": "resource", "originId": "sb", "targetId": "poolB", "label": "D6" }
+            ]
+        });
+        let out = ReferenceAdapter.run(&input(diagram, 3)).unwrap();
+        assert_eq!(out.series["poolA"], vec![0, 2, 4, 6]);
+        assert_eq!(out.series["poolB"], vec![0, 1, 6, 7]);
     }
 }

@@ -126,8 +126,15 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
     let mut out = Vec::new();
     let mut outbound_pulls = BTreeMap::<&str, usize>::new();
     let mut inbound_to_capacity_pool = BTreeMap::<&str, usize>::new();
+    let mut seen_node_ids = BTreeSet::<&str>::new();
+    let mut duplicate_node_ids = BTreeSet::<&str>::new();
+    let mut seen_connection_ids = BTreeSet::<&str>::new();
+    let mut duplicate_connection_ids = BTreeSet::<&str>::new();
 
     for node in &diagram.nodes {
+        if !seen_node_ids.insert(node.id()) {
+            duplicate_node_ids.insert(node.id());
+        }
         if let Node::Pool(pool) = node {
             if let Some(capacity) = pool.capacity {
                 let initial = node.initial_count().unwrap_or(0);
@@ -142,6 +149,16 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
     }
 
     for c in &diagram.connections {
+        if !seen_connection_ids.insert(c.id.as_str()) {
+            duplicate_connection_ids.insert(c.id.as_str());
+        }
+        if dice_label_requires_default_die(&c.label) && diagram.default_die.is_none() {
+            out.push(format!(
+                "connection {}: dice label '{}' requires diagram.defaultDie",
+                c.id, c.label
+            ));
+        }
+
         let origin = diagram.nodes.iter().find(|n| n.id() == c.origin_id);
         let target = diagram.nodes.iter().find(|n| n.id() == c.target_id);
 
@@ -189,6 +206,14 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
         }
     }
 
+    for id in duplicate_node_ids {
+        out.push(format!("node id '{id}' is duplicated"));
+    }
+
+    for id in duplicate_connection_ids {
+        out.push(format!("connection id '{id}' is duplicated"));
+    }
+
     for (pool_id, count) in outbound_pulls {
         if count > 1 {
             out.push(format!(
@@ -206,6 +231,13 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
     }
 
     out
+}
+
+fn dice_label_requires_default_die(label: &str) -> bool {
+    let Some(d_pos) = label.find('D') else {
+        return false;
+    };
+    label[d_pos + 1..].is_empty()
 }
 
 /// Layer 3: the five fixture self-consistency rules.
@@ -722,5 +754,66 @@ mod tests {
           ]
         }"#;
         assert_violates(diagram, "inbound resource connections");
+    }
+
+    #[test]
+    fn bare_dice_label_requires_default_die() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2D" }
+          ]
+        }"#;
+        assert_violates(diagram, "requires diagram.defaultDie");
+    }
+
+    #[test]
+    fn bare_dice_label_accepts_default_die() {
+        let diagram = r#"{
+          "version": 1,
+          "defaultDie": 6,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2D" }
+          ]
+        }"#;
+        assert_valid(diagram);
+    }
+
+    #[test]
+    fn duplicate_node_ids_are_invalid() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "dup", "type": "source", "activationMode": "automatic" },
+            { "id": "dup", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": []
+        }"#;
+        assert_violates(diagram, "node id 'dup' is duplicated");
+    }
+
+    #[test]
+    fn duplicate_connection_ids_are_invalid() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src_a", "type": "source", "activationMode": "automatic" },
+            { "id": "src_b", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "dup", "kind": "resource", "originId": "src_a", "targetId": "pool", "label": "1" },
+            { "id": "dup", "kind": "resource", "originId": "src_b", "targetId": "pool", "label": "1" }
+          ]
+        }"#;
+        assert_violates(diagram, "connection id 'dup' is duplicated");
     }
 }

@@ -1,6 +1,6 @@
 //! Engine-adapter boundary.
 //!
-//! The frozen contract (`docs/contract-m1.md` §4): an adapter receives, on
+//! The frozen contract (`docs/contract-m1.md` §5): an adapter receives, on
 //! stdin, exactly the fixture's `diagram` and `run` blocks —
 //! `{ "diagram": <diagram>, "run": { "mode", "seed", "steps" } }` — and never
 //! `expect`; it emits, on stdout, `{ "series": { "<nodeId>": number[] } }` keyed

@@ -1,0 +1,19 @@
+{
+  "name": "dice draw order two pools",
+  "description": "Two D6 source pushes into distinct pools pin per-step draw order by origin node id then connection id.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "sa", "type": "source", "activationMode": "automatic" },
+      { "id": "sb", "type": "source", "activationMode": "automatic" },
+      { "id": "poolA", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "poolB", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "c1", "kind": "resource", "originId": "sa", "targetId": "poolA", "label": "D6" },
+      { "id": "c2", "kind": "resource", "originId": "sb", "targetId": "poolB", "label": "D6" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 3 },
+  "expect": { "series": { "poolA": [0, 2, 4, 6], "poolB": [0, 1, 6, 7] } }
+}

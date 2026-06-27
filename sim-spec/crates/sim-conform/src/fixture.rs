@@ -65,6 +65,8 @@ pub struct Diagram {
     pub id: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(rename = "defaultDie", default)]
+    pub default_die: Option<i64>,
     pub nodes: Vec<Node>,
     pub connections: Vec<Connection>,
 }

@@ -107,7 +107,8 @@ it one node type at a time in later milestones.
   to `automatic` per `03`). This is the minimal slice of the `02` two-phase step model that M1
   exercises — name it so an adapter author can implement it from the doc, not by curve-fitting `[0,1,…,N]`.
 - **Determinism.** A run with a fixed seed is exactly reproducible; the conformance diff is exact
-  (no tolerance). M1 has no randomness, so seed is recorded but does not affect output — state that.
+  (no tolerance). Fixed-label diagrams are seed-independent; dice-label diagrams consume `run.seed`
+  through the normative PRNG and draw-order contract.
 - **Schema validation must reject malformed diagrams.** Include negative/round-trip tests: unknown
   node `type`, dangling `originId`/`targetId`, fractional initial resources, missing required fields.
 - **Enumerate the fixture self-consistency rules `validate` enforces** (so the validate-vs-conform

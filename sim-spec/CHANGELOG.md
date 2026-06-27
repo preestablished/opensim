@@ -35,6 +35,26 @@ backward-compatible for existing diagrams, and note the bump in the entry.
 The initial language-neutral contract: the minimal slice needed for
 `source → pool` and bathtub-style `source → pool → drain` resource economies.
 
+### Additive dice/determinism extension (`version: 1`)
+
+- **Dice labels:** `label` now also accepts `D`, `Dx`, `yD`, and `yDx` forms
+  through the additive pattern
+  `^(0|[1-9][0-9]*|all|([1-9][0-9]*)?D([1-9][0-9]*)?)$`. Dice labels are valid
+  on source-to-pool, pool-to-drain, and pool-to-pool connections. Bare dice
+  forms without explicit faces require the new top-level `defaultDie` field.
+- **Envelope field:** diagrams may include optional `defaultDie` (integer,
+  minimum `1`). This is additive; existing version-1 diagrams keep the same
+  meaning and `version` remains `1`.
+- **Normative determinism:** `run.seed` now affects dice labels. The contract
+  pins SplitMix64, unbiased modulo-rejection die rolls, bytewise origin-node-id
+  then connection-id draw order, and known-answer vectors for seed `0`.
+- **Validation:** `validate` now rejects duplicate node ids and duplicate
+  connection ids; duplicate connection ids are determinism-load-bearing because
+  fixed draw order keys on `connection.id`.
+- **Fixtures:** new golden fixtures pin `D6`, `2D6`, bare `D` with
+  `defaultDie`, two-pool draw order, and one global draw order across source and
+  drain categories.
+
 ### Schema (`schema/diagram.schema.json`, `version: 1`)
 
 - **Nodes:** `pool`, `source`, and `drain`, discriminated by `type`. Common
@@ -78,8 +98,9 @@ The initial language-neutral contract: the minimal slice needed for
   `"all"` pulls the full snapshot. Pools commit staged inbound minus staged drain
   pulls and clamp defensively at zero. A pool's value is the sum of its
   `resources` counts.
-- **Determinism:** `run.seed` is recorded but does not affect M1 output (no
-  randomness); the conformance diff is exact and key-set-strict.
+- **Determinism:** fixed/`"all"` diagrams are seed-independent; dice diagrams
+  consume `run.seed` through the normative SplitMix64 dice contract. The
+  conformance diff is exact and key-set-strict.
 
 ### Fixtures & format (`docs/fixture-format.md`, `fixtures/`)
 

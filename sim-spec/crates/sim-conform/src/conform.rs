@@ -2,7 +2,7 @@
 //! actual per-step series against each fixture's `expect.series`.
 //!
 //! The diff is **exact** (no tolerance) and **key-set-strict** (`docs/contract-m1.md`
-//! §4): the adapter's series key-set must equal `expect.series`'s key-set, and
+//! §5): the adapter's series key-set must equal `expect.series`'s key-set, and
 //! every array must match element-for-element. Any extra/missing nodeId, any
 //! differing value, or any length difference is a conformance failure
 //! (non-zero exit).
