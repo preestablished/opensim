@@ -7,13 +7,14 @@
 //!
 //! # Milestone 1 scope
 //!
-//! The current tokenizer recognizes two flow-rate token kinds: a run of ASCII
-//! digits and the exact lowercase keyword `all`. Surrounding and separating
-//! whitespace is skipped. Any other character cannot begin a supported token
-//! and is rejected with [`LabelError::Parse`] rather than being half-tokenized:
-//! no tokens are pre-authored for other deferred forms (`D`, `%`, `|`, `*`,
-//! `+`/`-`, comparisons, parentheses, `:`). Those forms surface as parse errors
-//! here and become real tokens, one form at a time, in later milestones.
+//! The current tokenizer recognizes three flow-rate token kinds: a run of
+//! ASCII digits, dice forms (`D`, `Dx`, `yD`, `yDx`), and the exact lowercase
+//! keyword `all`. Surrounding and separating whitespace is skipped. Any other
+//! character cannot begin a supported token and is rejected with
+//! [`LabelError::Parse`] rather than being half-tokenized: no tokens are
+//! pre-authored for other deferred forms (`%`, `|`, `*`, `+`/`-`, comparisons,
+//! parentheses, `:`). Those forms surface as parse errors here and become real
+//! tokens, one form at a time, in later milestones.
 //!
 //! Tokenization is a pure function: it reads only its `&str` argument and holds
 //! no I/O or global state. Enforcing the single-rate grammar (an empty label
@@ -30,6 +31,11 @@ use crate::error::LabelError;
 pub(crate) enum Token {
     /// A non-negative integer literal, parsed from a run of ASCII digits.
     Integer(i64),
+    /// A dice flow-rate token.
+    ///
+    /// `count` is the number of dice to roll. `sides == None` represents a bare
+    /// `D`/`yD` whose face count is resolved from `Environment::default_die`.
+    Dice { count: u32, sides: Option<u32> },
     /// The exact lowercase `all` flow-rate keyword.
     All,
 }
@@ -37,10 +43,11 @@ pub(crate) enum Token {
 /// Tokenize a label string into its [`Token`] sequence.
 ///
 /// Whitespace (Unicode `White_Space`, not only ASCII) is skipped wherever it
-/// appears. A maximal run of ASCII digits becomes a [`Token::Integer`]. The
+/// appears. A maximal run of ASCII digits becomes a [`Token::Integer`] unless
+/// it is immediately followed by `D`, in which case it is the dice count. The
 /// exact lowercase keyword `all` becomes [`Token::All`]. Any other character is
 /// rejected with [`LabelError::Parse`]. A digit run whose value does not fit in
-/// an `i64` is rejected with [`LabelError::OutOfRange`].
+/// the supported token magnitude is rejected with [`LabelError::OutOfRange`].
 ///
 /// The token carries the *parsed* `i64` value rather than the raw lexeme; for
 /// M1's single-integer grammar that is the only thing downstream needs, so the
@@ -72,12 +79,26 @@ pub(crate) fn tokenize(input: &str) -> Result<Vec<Token>, LabelError> {
                 }
             }
             let lexeme = &input[start..end];
+            if chars.peek().is_some_and(|&(_, d)| d == 'D') {
+                let count = parse_u32_magnitude(lexeme, "dice count")?;
+                chars.next();
+                let sides = consume_optional_u32(&mut chars, input, "die face count")?;
+                tokens.push(Token::Dice { count, sides });
+                continue;
+            }
             let value = lexeme.parse::<i64>().map_err(|_| {
                 LabelError::OutOfRange(format!(
                     "integer literal '{lexeme}' does not fit in the supported range"
                 ))
             })?;
             tokens.push(Token::Integer(value));
+            continue;
+        }
+
+        if c == 'D' {
+            chars.next();
+            let sides = consume_optional_u32(&mut chars, input, "die face count")?;
+            tokens.push(Token::Dice { count: 1, sides });
             continue;
         }
 
@@ -101,6 +122,40 @@ pub(crate) fn tokenize(input: &str) -> Result<Vec<Token>, LabelError> {
     Ok(tokens)
 }
 
+fn consume_optional_u32(
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    input: &str,
+    context: &str,
+) -> Result<Option<u32>, LabelError> {
+    let Some(&(start, c)) = chars.peek() else {
+        return Ok(None);
+    };
+    if !c.is_ascii_digit() {
+        return Ok(None);
+    }
+
+    let mut end = start + c.len_utf8();
+    chars.next();
+    while let Some(&(i, d)) = chars.peek() {
+        if d.is_ascii_digit() {
+            end = i + d.len_utf8();
+            chars.next();
+        } else {
+            break;
+        }
+    }
+
+    parse_u32_magnitude(&input[start..end], context).map(Some)
+}
+
+fn parse_u32_magnitude(lexeme: &str, context: &str) -> Result<u32, LabelError> {
+    lexeme.parse::<u32>().map_err(|_| {
+        LabelError::OutOfRange(format!(
+            "{context} '{lexeme}' does not fit in the supported range"
+        ))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +170,38 @@ mod tests {
     fn tokenizes_exact_lowercase_all_keyword() {
         assert_eq!(tokenize("all"), Ok(vec![Token::All]));
         assert_eq!(tokenize(" all "), Ok(vec![Token::All]));
+    }
+
+    #[test]
+    fn tokenizes_dice_forms() {
+        assert_eq!(
+            tokenize("D"),
+            Ok(vec![Token::Dice {
+                count: 1,
+                sides: None
+            }])
+        );
+        assert_eq!(
+            tokenize("D6"),
+            Ok(vec![Token::Dice {
+                count: 1,
+                sides: Some(6)
+            }])
+        );
+        assert_eq!(
+            tokenize("2D6"),
+            Ok(vec![Token::Dice {
+                count: 2,
+                sides: Some(6)
+            }])
+        );
+        assert_eq!(
+            tokenize("2D"),
+            Ok(vec![Token::Dice {
+                count: 2,
+                sides: None
+            }])
+        );
     }
 
     #[test]
@@ -165,8 +252,8 @@ mod tests {
 
     #[test]
     fn rejects_deferred_forms_with_parse_error() {
-        // Dice, percentages, intervals, multipliers, signs, comparisons, etc.
-        for bad in ["D6", "20%", "1|3", "2*x", "-3", "a>3", "(1)", "1:2"] {
+        // Percentages, intervals, multipliers, signs, comparisons, etc.
+        for bad in ["20%", "1|3", "2*x", "-3", "a>3", "(1)", "1:2"] {
             assert!(
                 matches!(tokenize(bad), Err(LabelError::Parse(_))),
                 "expected Parse error for {bad:?}"
@@ -189,6 +276,18 @@ mod tests {
         );
         assert!(matches!(
             tokenize("9223372036854775808"),
+            Err(LabelError::OutOfRange(_))
+        ));
+    }
+
+    #[test]
+    fn overflowing_dice_magnitudes_are_out_of_range() {
+        assert!(matches!(
+            tokenize("4294967296D6"),
+            Err(LabelError::OutOfRange(_))
+        ));
+        assert!(matches!(
+            tokenize("D4294967296"),
             Err(LabelError::OutOfRange(_))
         ));
     }

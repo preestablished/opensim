@@ -11,12 +11,12 @@
 //!
 //! # Additive growth
 //!
-//! The current AST has a fixed non-negative integer flow-rate node and the
-//! resource-connection `all` flow-rate node. Later grammar forms (dice,
-//! intervals, multipliers, percentages, conditions, ranges, modifiers,
-//! triggers, function calls) are added as *new* `Expr` variants without
-//! changing the public evaluation API. No placeholder variants for those
-//! deferred forms exist now.
+//! The current AST has a fixed non-negative integer flow-rate node, a dice
+//! flow-rate node, and the resource-connection `all` flow-rate node. Later
+//! grammar forms (intervals, multipliers, percentages, conditions, ranges,
+//! modifiers, triggers, function calls) are added as *new* `Expr` variants
+//! without changing the public evaluation API. No placeholder variants for
+//! those deferred forms exist now.
 
 /// A parsed label expression.
 ///
@@ -30,6 +30,11 @@ pub(crate) enum Expr {
     /// [`LabelError`](crate::LabelError). Evaluation returns it directly as the
     /// flow rate.
     FixedRate(i64),
+    /// Dice flow-rate form, e.g. `D`, `D6`, `2D`, `2D6`.
+    ///
+    /// `sides == None` represents a bare `D`/`yD` whose face count is resolved
+    /// from the injected environment at evaluation time.
+    Dice { count: u32, sides: Option<u32> },
     /// The lowercase `all` flow-rate form.
     All,
 }
@@ -43,9 +48,26 @@ mod tests {
         let a = Expr::FixedRate(13);
         assert_eq!(a, a.clone());
         assert_ne!(Expr::FixedRate(13), Expr::FixedRate(0));
+        assert_ne!(
+            Expr::FixedRate(13),
+            Expr::Dice {
+                count: 1,
+                sides: Some(6)
+            }
+        );
         assert_ne!(Expr::FixedRate(13), Expr::All);
         // Debug is available (used in evaluator error context / test failures).
         assert_eq!(format!("{:?}", Expr::FixedRate(2)), "FixedRate(2)");
+        assert_eq!(
+            format!(
+                "{:?}",
+                Expr::Dice {
+                    count: 2,
+                    sides: Some(6)
+                }
+            ),
+            "Dice { count: 2, sides: Some(6) }"
+        );
         assert_eq!(format!("{:?}", Expr::All), "All");
     }
 }

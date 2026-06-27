@@ -10,32 +10,37 @@
 //! - An absent, empty, or whitespace-only label evaluates to the default rate
 //!   `1` (per `04-connections.md`).
 //! - A fixed non-negative integer literal evaluates to that `i64`.
+//! - A dice label (`D`, `Dx`, `yD`, `yDx`) rolls from the injected [`Rng`] and
+//!   evaluates to the summed [`FlowRate::Fixed`] result. Bare `D`/`yD` resolves
+//!   its face count from [`Environment::default_die`].
 //! - The exact lowercase `all` keyword evaluates to [`FlowRate::All`].
 //! - Anything else is a [`LabelError`]: malformed input and more-than-one
-//!   integer are [`LabelError::Parse`]; an integer magnitude that overflows
-//!   `i64` is [`LabelError::OutOfRange`].
+//!   flow-rate form are [`LabelError::Parse`]; integer/dice magnitudes that
+//!   overflow or invalid die face counts are [`LabelError::OutOfRange`].
 //!
 //! ## Which error variants are reachable now
 //!
 //! The error model defines three variants, but current flow-rate evaluation only
 //! *produces* two of them. Because the tokenizer has narrow grammar knowledge,
-//! every unrecognized character — a sign (`-3`), a dice/percent/interval marker
-//! (`D6`, `20%`), an operator, or an invalid `all` casing/identifier form — is
-//! a generic [`LabelError::Parse`], not a form-specific error. This is
-//! deliberate: the bootstrap spec forbids *half-parsing* deferred forms just to
-//! label them. Consequently:
+//! every unrecognized character — a sign (`-3`), a percent/interval marker
+//! (`20%`), an operator, or an invalid `all` casing/identifier form — is a
+//! generic [`LabelError::Parse`], not a form-specific error. This is deliberate:
+//! the bootstrap spec forbids *half-parsing* deferred forms just to label them.
+//! Consequently:
 //!
-//! - [`LabelError::OutOfRange`] is reached only by integer overflow.
+//! - [`LabelError::OutOfRange`] is reached by integer/dice magnitude overflow,
+//!   invalid zero-sided dice, and bare dice labels without a configured default
+//!   die.
 //! - [`LabelError::UnsupportedForm`] is defined for the frozen API but is **not
 //!   produced** by current flow-rate evaluation; it is reserved for later
 //!   milestones that recognize a specific deferred form and reject it by name.
 //!
 //! # Determinism
 //!
-//! Evaluation is pure and deterministic. Fixed-integer and `all` forms read
-//! neither the [`Environment`] nor the [`Rng`], so their results are
-//! seed-independent; both are accepted only to satisfy the frozen signature so
-//! that state- and randomness-bearing forms need no API change later.
+//! Evaluation is deterministic given the injected [`Environment`] and [`Rng`]
+//! stream. Fixed-integer and `all` forms read neither input and consume no RNG
+//! draws. Dice forms draw from the RNG; bare dice forms also read the
+//! environment's default die.
 //!
 use crate::ast::Expr;
 use crate::env::Environment;
@@ -58,9 +63,9 @@ pub enum FlowRate {
 /// This is the frozen public entry point. See the [module docs](self) for the
 /// full flow-rate semantics and error behavior.
 ///
-/// `env` and `rng` are part of the frozen signature but unused by the current
-/// fixed-integer and `all` forms; later grammar forms read them without
-/// changing this signature.
+/// `env` and `rng` are part of the frozen signature. Fixed-integer and `all`
+/// forms ignore them; dice forms use `rng`, and bare `D`/`yD` also use
+/// `env.default_die()`.
 ///
 /// # Examples
 ///
@@ -68,7 +73,7 @@ pub enum FlowRate {
 /// use sim_expression::{evaluate_flow_rate, Environment, FlowRate, Rng};
 ///
 /// // A downstream caller supplies its own Environment and Rng. Current
-/// // fixed-integer and all forms read neither, so these minimal stubs suffice.
+/// // Fixed-integer and all forms read neither; dice forms read from rng.
 /// struct NoEnv;
 /// impl Environment for NoEnv {
 ///     fn node_value(&self, _id: &str) -> Option<f64> { None }
@@ -83,35 +88,35 @@ pub enum FlowRate {
 /// assert_eq!(evaluate_flow_rate("13", &NoEnv, &mut rng), Ok(FlowRate::Fixed(13)));
 /// assert_eq!(evaluate_flow_rate("", &NoEnv, &mut rng), Ok(FlowRate::Fixed(1))); // absent -> default 1
 /// assert_eq!(evaluate_flow_rate("all", &NoEnv, &mut rng), Ok(FlowRate::All));
-/// assert!(evaluate_flow_rate("D6", &NoEnv, &mut rng).is_err());
+/// assert_eq!(evaluate_flow_rate("D6", &NoEnv, &mut rng), Ok(FlowRate::Fixed(1)));
 /// ```
 pub fn evaluate_flow_rate(
     label: &str,
     env: &impl Environment,
     rng: &mut impl Rng,
 ) -> Result<FlowRate, LabelError> {
-    // Current fixed-integer and all forms read neither input; bind them so the
-    // public signature keeps the documented `env`/`rng` names without an
-    // unused-var warning. Later forms replace this with real reads.
-    let _ = (env, rng);
-
     let tokens = tokenize(label)?;
     let expr = parse(&tokens)?;
-    Ok(eval(&expr))
+    eval(&expr, env, rng)
 }
 
 /// Parse a token slice into the flow-rate AST.
 ///
 /// An empty slice (absent/empty/whitespace-only label) yields the default rate.
-/// Exactly one integer token yields that fixed rate; exactly one `all` token
-/// yields the all-resource form. More than one token means trailing junk or
-/// multiple values, which the single-rate grammar rejects.
+/// Exactly one integer token yields that fixed rate; exactly one dice token
+/// yields that dice form; exactly one `all` token yields the all-resource form.
+/// More than one token means trailing junk or multiple values, which the
+/// single-rate grammar rejects.
 fn parse(tokens: &[Token]) -> Result<Expr, LabelError> {
     match tokens {
         [] => Ok(Expr::FixedRate(1)),
         // The tokenizer only produces non-negative integers (it does not
         // tokenize a sign), so `n >= 0` holds by construction here.
         [Token::Integer(n)] => Ok(Expr::FixedRate(*n)),
+        [Token::Dice { count, sides }] => Ok(Expr::Dice {
+            count: *count,
+            sides: *sides,
+        }),
         [Token::All] => Ok(Expr::All),
         _ => Err(LabelError::Parse(format!(
             "expected a single flow-rate form, found {} tokens",
@@ -120,11 +125,39 @@ fn parse(tokens: &[Token]) -> Result<Expr, LabelError> {
     }
 }
 
-/// Evaluate an AST node to its flow rate. Pure; reads no external state.
-fn eval(expr: &Expr) -> FlowRate {
+/// Evaluate an AST node to its flow rate.
+fn eval(expr: &Expr, env: &impl Environment, rng: &mut impl Rng) -> Result<FlowRate, LabelError> {
     match *expr {
-        Expr::FixedRate(n) => FlowRate::Fixed(n),
-        Expr::All => FlowRate::All,
+        Expr::FixedRate(n) => Ok(FlowRate::Fixed(n)),
+        Expr::Dice { count, sides } => {
+            let faces = sides
+                .or_else(|| env.default_die())
+                .ok_or_else(|| LabelError::OutOfRange("no default die configured".to_string()))?;
+            if faces == 0 {
+                return Err(LabelError::OutOfRange(
+                    "a die needs at least 1 face".to_string(),
+                ));
+            }
+
+            let mut sum = 0_i64;
+            for _ in 0..count {
+                let roll = roll(rng, faces) as i64;
+                sum = sum.saturating_add(roll);
+            }
+            Ok(FlowRate::Fixed(sum))
+        }
+        Expr::All => Ok(FlowRate::All),
+    }
+}
+
+fn roll(rng: &mut impl Rng, faces: u32) -> u64 {
+    let n = u64::from(faces);
+    let rem = ((u64::MAX % n) + 1) % n;
+    loop {
+        let x = rng.next_u64();
+        if x <= u64::MAX - rem {
+            return (x % n) + 1;
+        }
     }
 }
 
@@ -212,7 +245,7 @@ mod tests {
     fn negative_and_deferred_forms_are_parse_errors() {
         // Signs and deferred forms are not tokenized, so they surface as generic
         // Parse errors rather than OutOfRange/UnsupportedForm.
-        for bad in ["-3", "D6", "20%", "1|3", "2*3", "1:2"] {
+        for bad in ["-3", "20%", "1|3", "2*3", "1:2"] {
             assert!(
                 matches!(eval_label(bad), Err(LabelError::Parse(_))),
                 "expected Parse for {bad:?}"
@@ -239,8 +272,8 @@ mod tests {
     }
 
     #[test]
-    fn evaluation_is_deterministic_and_seed_independent() {
-        // Same label evaluates identically regardless of RNG state...
+    fn fixed_and_all_evaluation_do_not_draw_rng() {
+        // Same deterministic label evaluates identically regardless of RNG state...
         let mut rng_a = CountingRng { draws: 0 };
         let mut rng_b = CountingRng { draws: 1_000 };
         assert_eq!(
@@ -251,8 +284,48 @@ mod tests {
             evaluate_flow_rate("all", &TestEnv, &mut rng_a),
             Ok(FlowRate::All)
         );
-        // ...and the RNG is never drawn from by current deterministic forms.
+        // ...and the RNG is never drawn from by deterministic forms.
         assert_eq!(rng_a.draws, 0);
         assert_eq!(rng_b.draws, 1_000);
+    }
+
+    #[test]
+    fn explicit_dice_rolls_from_rng() {
+        let mut rng = CountingRng { draws: 0 };
+        assert_eq!(
+            evaluate_flow_rate("D6", &TestEnv, &mut rng),
+            Ok(FlowRate::Fixed(2))
+        );
+        assert_eq!(rng.draws, 1);
+    }
+
+    #[test]
+    fn bare_dice_uses_default_die() {
+        struct SixSidedEnv;
+        impl Environment for SixSidedEnv {
+            fn node_value(&self, _id: &str) -> Option<f64> {
+                None
+            }
+            fn default_die(&self) -> Option<u32> {
+                Some(6)
+            }
+        }
+
+        let mut rng = CountingRng { draws: 0 };
+        assert_eq!(
+            evaluate_flow_rate("D", &SixSidedEnv, &mut rng),
+            Ok(FlowRate::Fixed(2))
+        );
+        assert_eq!(
+            evaluate_flow_rate("2D", &SixSidedEnv, &mut rng),
+            Ok(FlowRate::Fixed(7))
+        );
+        assert_eq!(rng.draws, 3);
+    }
+
+    #[test]
+    fn invalid_dice_faces_are_out_of_range() {
+        assert!(matches!(eval_label("D"), Err(LabelError::OutOfRange(_))));
+        assert!(matches!(eval_label("D0"), Err(LabelError::OutOfRange(_))));
     }
 }

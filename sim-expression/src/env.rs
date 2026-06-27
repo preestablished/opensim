@@ -6,11 +6,10 @@
 //! never a global — so evaluation stays pure with respect to its inputs and
 //! fully testable with a hand-built environment.
 //!
-//! Milestone 1's only label form (a fixed integer literal) reads neither of
-//! these, so this trait is unused at runtime in M1. It is defined now because
-//! it is part of the frozen public API surface `sim-engine` links against, so
-//! that later forms (node-value references, the bare-`D` default die) slot in
-//! without an API change.
+//! Fixed-integer and `all` labels read neither value, while bare dice labels
+//! read [`Environment::default_die`]. This trait is part of the frozen public
+//! API surface `sim-engine` links against, so later forms (for example
+//! node-value references) can slot in without an API change.
 
 /// Read-only access to the simulation state a label evaluation may reference.
 ///
@@ -52,9 +51,9 @@ pub trait Environment {
     /// `D` in a label rolls `1..=6`), or `None` if the diagram defines no
     /// default die.
     ///
-    /// A face count of `Some(0)` is not a valid die; the dice form added in a
-    /// later milestone rejects non-positive face counts (and a bare `D` against
-    /// a `None` default die) with a [`LabelError`](crate::error). Unused in M1.
+    /// A face count of `Some(0)` is not a valid die; dice labels reject
+    /// non-positive face counts (and a bare `D` against a `None` default die)
+    /// with a [`LabelError`](crate::error).
     fn default_die(&self) -> Option<u32>;
 }
 

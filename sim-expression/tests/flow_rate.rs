@@ -1,9 +1,9 @@
 //! Integration tests for the public `evaluate_flow_rate` API.
 //!
 //! These exercise the crate exactly as a downstream consumer (`sim-engine`)
-//! would: through the frozen public surface only. They cover the fixed-rate and
-//! `all` flow-rate forms over both valid and malformed input, asserting that
-//! every bad label errors cleanly with no panic.
+//! would: through the frozen public surface only. They cover the fixed-rate,
+//! dice, and `all` flow-rate forms over both valid and malformed input,
+//! asserting that every bad label errors cleanly with no panic.
 //!
 //! ## A note on error variants
 //!
@@ -11,14 +11,14 @@
 //! ⇒ out-of-range" and "deferred form ⇒ unsupported". The implemented (and
 //! reviewed) M1 evaluator deliberately surfaces both as [`LabelError::Parse`]:
 //! the tokenizer has narrow grammar knowledge, and the spec forbids
-//! half-parsing a deferred form just to label it. `OutOfRange` is reached only
-//! by integer overflow, and `UnsupportedForm` is reserved for later milestones.
-//! These tests assert that actual, documented behavior.
+//! half-parsing a deferred form just to label it. `OutOfRange` is also reached
+//! by invalid dice ranges, and `UnsupportedForm` is reserved for later
+//! milestones. These tests assert that actual, documented behavior.
 
 use sim_expression::{evaluate_flow_rate, Environment, FlowRate, LabelError, Rng};
 use std::cell::Cell;
 
-/// Minimal environment: M1's fixed-integer form reads nothing from it.
+/// Minimal environment with no default die.
 struct TestEnv;
 
 impl Environment for TestEnv {
@@ -47,7 +47,21 @@ impl Environment for CountingEnv {
     }
 }
 
-/// Minimal RNG: M1 never draws from it. Counts draws so a test can assert that.
+struct DefaultDieEnv {
+    default_die: Option<u32>,
+}
+
+impl Environment for DefaultDieEnv {
+    fn node_value(&self, _id: &str) -> Option<f64> {
+        None
+    }
+
+    fn default_die(&self) -> Option<u32> {
+        self.default_die
+    }
+}
+
+/// Counts draws so tests can assert whether evaluation consumed randomness.
 struct CountingRng {
     draws: u64,
 }
@@ -56,6 +70,26 @@ impl Rng for CountingRng {
     fn next_u64(&mut self) -> u64 {
         self.draws += 1;
         self.draws
+    }
+}
+
+struct SplitMix64 {
+    state: u64,
+}
+
+impl SplitMix64 {
+    fn seeded(seed: u64) -> Self {
+        Self { state: seed }
+    }
+}
+
+impl Rng for SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
     }
 }
 
@@ -144,7 +178,7 @@ fn trailing_garbage_and_multiple_integers_are_parse_errors() {
 fn deferred_forms_error_rather_than_half_evaluating() {
     // Each deferred grammar form must error cleanly (no panic, no partial
     // evaluation). They are generic Parse errors.
-    for label in ["D6", "20%", "1|4", "2*D3", "+2", ">=4"] {
+    for label in ["20%", "1|4", "2*D3", "+2", ">=4"] {
         let result = eval(label);
         assert!(
             matches!(result, Err(LabelError::Parse(_))),
@@ -155,7 +189,6 @@ fn deferred_forms_error_rather_than_half_evaluating() {
 
 #[test]
 fn integer_overflow_is_out_of_range() {
-    // A digit run that does not fit in i64 is the one OutOfRange case in M1.
     assert!(matches!(
         eval("99999999999999999999"),
         Err(LabelError::OutOfRange(_))
@@ -169,8 +202,7 @@ fn integer_overflow_is_out_of_range() {
 }
 
 #[test]
-fn evaluation_never_draws_from_the_rng() {
-    // M1's form is seed-independent: the injected RNG is never consumed.
+fn fixed_and_all_evaluation_never_draw_from_the_rng() {
     let mut rng = CountingRng { draws: 0 };
     assert_eq!(
         evaluate_flow_rate("13", &TestEnv, &mut rng),
@@ -185,6 +217,112 @@ fn evaluation_never_draws_from_the_rng() {
         Ok(FlowRate::All)
     );
     assert_eq!(rng.draws, 0);
+}
+
+#[test]
+fn dice_known_answer_vectors_match_contract() {
+    for (label, expected) in [
+        ("D6", &[2, 1, 2, 5, 2, 1, 6, 3][..]),
+        ("D20", &[16, 1, 20, 5, 8, 11, 14, 1][..]),
+        ("2D6", &[3, 7, 3, 9, 9, 7][..]),
+    ] {
+        let mut rng = SplitMix64::seeded(0);
+        let actual = (0..expected.len())
+            .map(|_| evaluate_flow_rate(label, &TestEnv, &mut rng))
+            .collect::<Result<Vec<_>, _>>();
+        let expected = expected
+            .iter()
+            .copied()
+            .map(FlowRate::Fixed)
+            .collect::<Vec<_>>();
+        assert_eq!(actual, Ok(expected), "known-answer mismatch for {label}");
+    }
+}
+
+#[test]
+fn bare_d_uses_default_die_and_errors_without_one() {
+    let env = DefaultDieEnv {
+        default_die: Some(6),
+    };
+    let mut bare_rng = SplitMix64::seeded(0);
+    let bare = (0..8)
+        .map(|_| evaluate_flow_rate("D", &env, &mut bare_rng))
+        .collect::<Result<Vec<_>, _>>();
+
+    let mut explicit_rng = SplitMix64::seeded(0);
+    let explicit = (0..8)
+        .map(|_| {
+            evaluate_flow_rate(
+                "D6",
+                &DefaultDieEnv {
+                    default_die: Some(20),
+                },
+                &mut explicit_rng,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>();
+
+    assert_eq!(bare, explicit);
+    assert!(matches!(eval("D"), Err(LabelError::OutOfRange(_))));
+}
+
+#[test]
+fn zero_sided_dice_are_out_of_range() {
+    let mut rng = CountingRng { draws: 0 };
+    assert!(matches!(
+        evaluate_flow_rate("D0", &TestEnv, &mut rng),
+        Err(LabelError::OutOfRange(_))
+    ));
+    assert_eq!(rng.draws, 0);
+}
+
+#[test]
+fn draw_count_matches_label_shape() {
+    let env = DefaultDieEnv {
+        default_die: Some(6),
+    };
+    let mut rng = CountingRng { draws: 0 };
+
+    assert_eq!(
+        evaluate_flow_rate("D6", &env, &mut rng),
+        Ok(FlowRate::Fixed(2))
+    );
+    assert_eq!(rng.draws, 1);
+
+    assert_eq!(
+        evaluate_flow_rate("2D6", &env, &mut rng),
+        Ok(FlowRate::Fixed(7))
+    );
+    assert_eq!(rng.draws, 3);
+
+    assert_eq!(
+        evaluate_flow_rate("5", &env, &mut rng),
+        Ok(FlowRate::Fixed(5))
+    );
+    assert_eq!(evaluate_flow_rate("all", &env, &mut rng), Ok(FlowRate::All));
+    assert_eq!(rng.draws, 3);
+}
+
+#[test]
+fn d6_distribution_is_coarsely_uniform() {
+    let mut rng = SplitMix64::seeded(0);
+    let mut buckets = [0_u32; 6];
+    let draws = 12_000;
+
+    for _ in 0..draws {
+        let FlowRate::Fixed(value) = evaluate_flow_rate("D6", &TestEnv, &mut rng).unwrap() else {
+            panic!("D6 should return a fixed flow rate");
+        };
+        buckets[(value - 1) as usize] += 1;
+    }
+
+    for (face, count) in buckets.iter().enumerate() {
+        assert!(
+            (1_700..=2_300).contains(count),
+            "face {} count {count} outside loose uniformity tolerance",
+            face + 1
+        );
+    }
 }
 
 #[test]

@@ -5,11 +5,10 @@
 //! never global, so a run is reproducible from its seed and evaluation stays
 //! testable with a scripted generator.
 //!
-//! Milestone 1's only label form (a fixed integer literal) draws no randomness,
-//! so its results are seed-independent and this trait is unused at runtime in
-//! M1. It is defined now as part of the frozen public API surface so that
-//! randomness-bearing forms (dice, random picks) slot in later without an API
-//! change.
+//! Fixed-integer and `all` labels draw no randomness. Dice labels use this
+//! trait to draw contract-pinned die rolls. It is part of the frozen public API
+//! surface so that later randomness-bearing forms (random picks, probabilities)
+//! slot in without an API change.
 //!
 //! # Determinism and the fixed draw order (normative)
 //!
@@ -17,22 +16,14 @@
 //! and seed, a run is exactly reproducible, and all carried state resets at the
 //! start of each run/iteration. The concrete generator is constructed and
 //! seeded by the engine once per run and passed into evaluation by mutable
-//! reference; seeding is therefore the implementor's responsibility and is not
-//! part of this trait (the spec pins neither a PRNG algorithm nor a seed width).
+//! reference; seeding is therefore the implementor's responsibility.
 //!
-//! Crucially, future forms must consume draws in a **fixed order** so the PRNG
-//! stream is identical across conforming engines — not merely stable within one
-//! implementation. Within a step, draws are consumed in this category order:
-//!
-//! 1. interval period re-rolls,
-//! 2. flow-rate label evaluations,
-//! 3. gate routing,
-//! 4. register `random*` calls,
-//!
-//! and within each category in ascending `node.id` then ascending
-//! `connection.id`. A single label evaluation consumes its draws left-to-right
-//! across the parsed expression. Implementations of randomness-bearing forms in
-//! later milestones must honor this order.
+//! The Milestone 1 contract pins SplitMix64 as the run PRNG and dice use
+//! modulo-rejection rolls layered on [`Rng::next_u64`]. Within a step, random
+//! flow-rate labels draw in ascending origin `node.id`, then ascending
+//! `connection.id`; that cross-connection order is owned by the engine. A
+//! single label evaluation consumes its draws left-to-right (`2D6` draws
+//! twice). Fixed integer labels and `all` labels draw nothing.
 
 /// The run's pseudo-random number generator, injected into evaluation.
 ///

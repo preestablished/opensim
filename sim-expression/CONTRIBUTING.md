@@ -8,9 +8,9 @@ public API. Read this before adding a form.
 
 1. **One form at a time, in lockstep with `sim-engine`.** Add a grammar form
    only when a milestone actually needs it. Do not pre-build forms "because the
-   grammar has them." The current crate ships fixed integer rates and the
-   lowercase `all` flow-rate form; everything else is deferred (see the list
-   below).
+   grammar has them." The current crate ships fixed integer rates, dice
+   flow-rate labels, and the lowercase `all` flow-rate form; everything else is
+   deferred (see the list below).
 
 2. **The public API stays stable across additions.** The frozen names —
    `evaluate_flow_rate`, `FlowRate`, `Environment`, `Rng`, and `LabelError` —
@@ -28,22 +28,20 @@ public API. Read this before adding a form.
 
 3. **No speculative scaffolding, no half-parsing.** Until a form is implemented,
    its syntax is *rejected*, not partially recognized. The tokenizer currently
-   recognizes only integer literals and exact lowercase `all`, so other deferred
-   forms surface as generic `LabelError::Parse`, never a partially-built AST. Do
-   not add placeholder tokens, AST variants, or evaluator arms for forms you are
-   not implementing in the same change. (`LabelError::UnsupportedForm` exists
-   for the *later* milestones that choose to recognize a specific form and
-   reject it by name.)
+   recognizes only implemented forms, so other deferred forms surface as generic
+   `LabelError::Parse`, never a partially-built AST. Do not add placeholder
+   tokens, AST variants, or evaluator arms for forms you are not implementing in
+   the same change. (`LabelError::UnsupportedForm` exists for the *later*
+   milestones that choose to recognize a specific form and reject it by name.)
 
 4. **Every form lands with tests.** Cover the new form's valid cases and its
    malformed/edge cases (each must `Err` cleanly — evaluation never panics).
    Keep the gates green (see below).
 
 5. **Determinism is a hard contract.** Evaluation is pure and deterministic.
-   Randomness-bearing forms (dice, probabilities) must draw only from the
-   injected `Rng` and honor the engine's fixed seeded-PRNG draw order
-   (documented on the `Rng` trait), so the PRNG stream is identical across
-   conforming engines.
+   Randomness-bearing forms must draw only from the injected `Rng` and honor the
+   engine's fixed seeded-PRNG draw order (documented on the `Rng` trait), so the
+   PRNG stream is identical across conforming engines.
 
 ## Architecture
 
@@ -66,7 +64,8 @@ resolves it against origin pool availability.
 
 ## Deferred grammar forms (future milestones)
 
-These are defined in the platform's shared label-grammar design spec
+These not-yet-implemented forms are defined in the platform's shared
+label-grammar design spec
 (`05-labels-and-expressions.md` in the upstream `simulation` design docs — the
 same document the in-repo `docs/prompts/` bootstrap prompt builds against) and
 are **not** implemented yet. Each is added in a later milestone, one at a time,
@@ -74,9 +73,6 @@ in the order `sim-engine` needs it.
 
 Resource-connection (flow-rate) forms:
 
-- **Dice** — `Dx`, `yDx` (e.g. `D6`, `2D5`), combining with `+`/`-`. Bare `D`
-  resolves to the diagram default die (`Environment::default_die`). First
-  randomness-bearing form — exercises the `Rng` draw order.
 - **Probability rate** — `x%` (e.g. `20%`): Bernoulli, move `1` with probability
   `x%`.
 - **Interval** — `x|y` (e.g. `1|4`, `D6|3`): move `x` once every `y` steps;

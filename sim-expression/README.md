@@ -2,8 +2,8 @@
 
 The label and expression engine for the node-based resource-economy simulation
 platform. It turns a connection's **label** — a small string such as `"2"`,
-`"13"`, or absent — into a deterministic flow-rate value that the simulation
-engine (`sim-engine`) consumes.
+`"D6"`, `"13"`, or absent — into a deterministic flow-rate value that the
+simulation engine (`sim-engine`) consumes.
 
 This crate is a plain, dependency-free Rust library. It is structured as a
 `tokenizer → AST → evaluator` pipeline so that new grammar forms are added
@@ -11,13 +11,14 @@ This crate is a plain, dependency-free Rust library. It is structured as a
 
 ## Current flow-rate scope
 
-The crate implements fixed non-negative integer flow rates (`0`, `2`, `13`) and
-the lowercase `all` flow-rate form. An absent, empty, or whitespace-only label
-evaluates to the default rate **`1`**. Every other grammar form (dice,
-intervals, multipliers, percentages, conditions and ranges, modifiers,
-triggers, the math function library, register formulas) and any WASM build are
-deferred to later milestones and are added one form at a time. See the crate
-docs (`cargo doc --open`) for the per-module roadmap.
+The crate implements fixed non-negative integer flow rates (`0`, `2`, `13`),
+dice flow rates (`D`, `D6`, `2D`, `2D6`), and the lowercase `all` flow-rate
+form. An absent, empty, or whitespace-only label evaluates to the default rate
+**`1`**. Every other grammar form (intervals, multipliers, percentages,
+conditions and ranges, modifiers, triggers, the math function library, register
+formulas) and any WASM build are deferred to later milestones and are added one
+form at a time. See the crate docs (`cargo doc --open`) for the per-module
+roadmap.
 
 ## Public API
 
@@ -76,7 +77,7 @@ let mut rng = NoRng;
 assert_eq!(evaluate_flow_rate("13", &NoEnv, &mut rng), Ok(FlowRate::Fixed(13)));
 assert_eq!(evaluate_flow_rate("",   &NoEnv, &mut rng), Ok(FlowRate::Fixed(1))); // absent => default 1
 assert_eq!(evaluate_flow_rate("all", &NoEnv, &mut rng), Ok(FlowRate::All));
-assert!(evaluate_flow_rate("D6",  &NoEnv, &mut rng).is_err()); // deferred form
+assert_eq!(evaluate_flow_rate("D6",  &NoEnv, &mut rng), Ok(FlowRate::Fixed(1)));
 ```
 
 > The canonical, machine-tested version of this example is the doctest on
@@ -86,9 +87,8 @@ assert!(evaluate_flow_rate("D6",  &NoEnv, &mut rng).is_err()); // deferred form
 
 `Environment` and `Rng` are **injected** into evaluation (never global), so a
 run is reproducible from its seed and evaluation stays unit-testable.
-Fixed-integer and `all` forms read **neither** at runtime; they exist now only
-so that later state- and randomness-bearing forms slot in without an API
-change.
+Fixed-integer and `all` forms read **neither** at runtime. Dice forms draw from
+`Rng`; bare `D`/`yD` also read `Environment::default_die()`.
 
 ## Semantics and the error model
 
@@ -96,32 +96,34 @@ change.
 | --- | --- |
 | absent / empty / whitespace-only | `Ok(FlowRate::Fixed(1))` (the default rate) |
 | a fixed non-negative integer (`"0"`, `"13"`, `"  7 "`) | `Ok(FlowRate::Fixed(that i64))` |
+| dice (`"D6"`, `"2D6"`) | `Ok(FlowRate::Fixed(sum))` after seeded die rolls |
+| bare dice (`"D"`, `"2D"`) with a default die | `Ok(FlowRate::Fixed(sum))` after seeded die rolls |
 | `all` (including surrounding whitespace) | `Ok(FlowRate::All)` |
 | `All`, `ALL`, mixed or adjacent `all` forms | `Err(LabelError::Parse)` |
 | malformed / non-numeric / trailing junk / more than one integer | `Err(LabelError::Parse)` |
-| a sign or a deferred grammar form (`"-3"`, `"D6"`, `"20%"`, …) | `Err(LabelError::Parse)` |
-| an integer whose magnitude overflows `i64` | `Err(LabelError::OutOfRange)` |
+| a sign or a deferred grammar form (`"-3"`, `"20%"`, …) | `Err(LabelError::Parse)` |
+| an integer whose magnitude overflows `i64` or dice magnitude overflows `u32` | `Err(LabelError::OutOfRange)` |
+| `D0`, `2D0`, or bare dice without a default die | `Err(LabelError::OutOfRange)` |
 
 Evaluation **never panics** on malformed input — every bad label returns an
 `Err(LabelError)`.
 
 **Which error variants current flow-rate evaluation produces.** The tokenizer
-has narrow grammar knowledge for integer literals and the exact lowercase `all`
-keyword, so signs, deferred-form markers, and invalid identifier/casing forms
-surface as generic `Parse` errors rather than being half-parsed into
-form-specific errors. Consequently `OutOfRange` is reached only by integer
-overflow, and `UnsupportedForm` is defined for the frozen API but **not
-produced** by current flow-rate evaluation — it is reserved for later milestones
-that recognize a specific deferred form and reject it by name. Match on the
-variant, not on the (unstable) message text.
+has narrow grammar knowledge for implemented forms, so signs, deferred-form
+markers, and invalid identifier/casing forms surface as generic `Parse` errors
+rather than being half-parsed into form-specific errors. `OutOfRange` is
+reached by numeric overflow and invalid dice ranges. `UnsupportedForm` is
+defined for the frozen API but **not produced** by current flow-rate evaluation
+— it is reserved for later milestones that recognize a specific deferred form
+and reject it by name. Match on the variant, not on the (unstable) message text.
 
 ## Determinism
 
-Evaluation is **pure and deterministic**. Fixed-integer and `all` forms use no
-randomness, so their results are **seed-independent** — the injected `Rng` is
-never drawn from. Later randomness-bearing forms must honor the simulation
-engine's fixed seeded-PRNG draw order (documented on the `Rng` trait) so the
-PRNG stream is identical across conforming engines.
+Evaluation is deterministic given the injected environment and PRNG stream.
+Fixed-integer and `all` forms use no randomness, so the injected `Rng` is never
+drawn from for those labels. Dice forms use the contract-pinned modulo-rejection
+roll algorithm; the engine owns cross-connection draw order, and a single label
+draws left-to-right (`2D6` draws twice).
 
 ## Cross-repo rollout
 

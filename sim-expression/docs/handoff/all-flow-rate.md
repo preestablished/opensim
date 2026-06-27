@@ -36,10 +36,12 @@ Current behavior:
 - Adjacent or mixed forms such as `allx`, `xall`, `all 1`, `1 all`, and `all all`
   return `Err(LabelError::Parse(_))`.
 - Overflowing integer literals return `Err(LabelError::OutOfRange(_))`.
-- Deferred forms such as `D6`, `20%`, and `1|4` still return
-  `Err(LabelError::Parse(_))`.
-- Fixed-rate and `all` classification read neither `Environment` nor `Rng`.
-  `sim-expression` does not inspect origin pool availability.
+- Dice forms such as `D6` and `2D6` return `Ok(FlowRate::Fixed(sum))` after
+  seeded die rolls; bare `D`/`2D` use `Environment::default_die()`.
+- Deferred forms such as `20%` and `1|4` still return `Err(LabelError::Parse(_))`.
+- Fixed-rate and `all` classification read neither `Environment` nor `Rng`;
+  dice reads `Rng` and bare dice reads `Environment`. `sim-expression` does not
+  inspect origin pool availability.
 
 Examples below assume existing `env` and `rng` bindings at the call site:
 

@@ -20,7 +20,7 @@
 //! - [`eval`]  — the evaluator and the public [`evaluate_flow_rate`] entry point.
 //! - [`error`] — the typed [`LabelError`] returned on any malformed input.
 //! - [`env`](mod@env)   — the injected [`Environment`] (node values, diagram default die).
-//! - [`rng`]   — the injected, seedable [`Rng`] used by future randomness-bearing forms.
+//! - [`rng`]   — the injected, seedable [`Rng`] used by randomness-bearing forms.
 //!
 //! ## Public API contract (frozen)
 //!
@@ -39,22 +39,22 @@
 //!
 //! ## Current flow-rate scope
 //!
-//! The crate implements fixed non-negative integer flow rates (`0`, `2`, `13`)
-//! and the lowercase `all` flow-rate form. An absent, empty, or whitespace-only
-//! label evaluates to the default fixed rate `1`. `all` is lowercase-only;
-//! surrounding whitespace is accepted, while casing variants (`All`, `ALL`) and
-//! mixed-token forms (`all 1`, `1 all`, `all all`) are
-//! [`LabelError::Parse`] errors. Every other grammar form (dice, intervals,
-//! multipliers, percentages, conditions, ranges, modifiers, triggers, the
-//! function library, register formulas) and any WASM build are deferred to
-//! later milestones and are added one form at a time.
+//! The crate implements fixed non-negative integer flow rates (`0`, `2`, `13`),
+//! dice flow rates (`D`, `D6`, `2D`, `2D6`), and the lowercase `all` flow-rate
+//! form. An absent, empty, or whitespace-only label evaluates to the default
+//! fixed rate `1`. `all` is lowercase-only; surrounding whitespace is accepted,
+//! while casing variants (`All`, `ALL`) and mixed-token forms (`all 1`,
+//! `1 all`, `all all`) are [`LabelError::Parse`] errors. Every other grammar
+//! form (intervals, multipliers, percentages, conditions, ranges, modifiers,
+//! triggers, the function library, register formulas) and any WASM build are
+//! deferred to later milestones and are added one form at a time.
 //!
-//! Evaluation is pure and deterministic. Fixed-integer and `all` forms use
-//! neither the [`Environment`] nor the [`Rng`], so their results are
-//! seed-independent; both interfaces still exist now so later forms slot in
-//! without an API change. Cross-repo rollout order: land this `sim-expression`
-//! contract first, then update `sim-engine/src/flow.rs` to consume
-//! [`FlowRate::Fixed(i64)`](FlowRate::Fixed) and [`FlowRate::All`].
+//! Evaluation is deterministic given the injected [`Environment`] and [`Rng`]
+//! stream. Fixed-integer and `all` forms use neither input and consume no RNG
+//! draws. Dice forms draw from [`Rng`], and bare `D`/`yD` also reads
+//! [`Environment::default_die`]. Cross-repo rollout order: land this
+//! `sim-expression` contract first, then update `sim-engine/src/flow.rs` to
+//! consume [`FlowRate::Fixed(i64)`](FlowRate::Fixed) and [`FlowRate::All`].
 
 // --- Module declarations -------------------------------------------------
 //
@@ -66,7 +66,7 @@ pub mod token;
 // The error model:
 pub mod error;
 
-// The injected interfaces (part of the public surface, unused at runtime in M1):
+// The injected interfaces (part of the public surface):
 pub mod env;
 pub mod rng;
 

@@ -36,17 +36,16 @@ pub enum LabelError {
     /// The label is a syntactically-recognizable grammar form that is not yet
     /// supported — it is deferred to a later milestone rather than half-parsed.
     ///
-    /// Example: dice (`"D6"`), percentages (`"20%"`), intervals. Note that this
-    /// variant is **not produced by current flow-rate evaluation**: the tokenizer
-    /// only recognizes integer literals and exact lowercase `all`, so other
-    /// deferred forms surface as [`Parse`](LabelError::Parse) instead.
-    /// `UnsupportedForm` is reserved for later milestones that recognize a
-    /// specific deferred form and reject it by name.
+    /// Example: percentages (`"20%"`) or intervals. Note that this variant is
+    /// **not produced by current flow-rate evaluation**: the tokenizer only
+    /// recognizes implemented forms, so other deferred forms surface as
+    /// [`Parse`](LabelError::Parse) instead. `UnsupportedForm` is reserved for
+    /// later milestones that recognize a specific form and reject it by name.
     UnsupportedForm(String),
 
     /// A value was outside its permitted range — for example an integer literal
-    /// whose magnitude does not fit the supported range, or (in a later
-    /// milestone) a value where a non-negative rate is required.
+    /// whose magnitude does not fit the supported range, a dice magnitude that
+    /// does not fit `u32`, or an invalid die face count.
     ///
     /// Example: a digit run larger than `i64::MAX`. Note that a signed input
     /// such as `"-3"` surfaces as [`Parse`](LabelError::Parse), not
@@ -79,8 +78,8 @@ mod tests {
             "could not parse label: unexpected character 'x'"
         );
         assert_eq!(
-            LabelError::UnsupportedForm("dice form 'D6'".to_string()).to_string(),
-            "unsupported label form: dice form 'D6'"
+            LabelError::UnsupportedForm("probability form '20%'".to_string()).to_string(),
+            "unsupported label form: probability form '20%'"
         );
         assert_eq!(
             LabelError::OutOfRange("negative rate -3".to_string()).to_string(),
@@ -100,7 +99,7 @@ mod tests {
 
     #[test]
     fn clone_round_trips_equal() {
-        let err = LabelError::UnsupportedForm("dice form 'D6'".to_string());
+        let err = LabelError::UnsupportedForm("probability form '20%'".to_string());
         assert_eq!(err.clone(), err);
     }
 
