@@ -9,14 +9,14 @@
 //!
 //! Evaluation is a three-stage pipeline, built so new grammar forms are added
 //! *additively* — a new token kind, a new AST node, and a new evaluator arm —
-//! without changing the public API shape:
+//! while preserving the public [`FlowRate`] return contract:
 //!
 //! ```text
 //! label string  ──tokenizer──▶  tokens  ──parser──▶  AST  ──evaluator──▶  flow rate
 //! ```
 //!
 //! - [`token`] — pure tokenizer over the label string.
-//! - [`ast`]   — the abstract syntax tree (one node kind in M1).
+//! - [`ast`]   — the abstract syntax tree.
 //! - [`eval`]  — the evaluator and the public [`evaluate_flow_rate`] entry point.
 //! - [`error`] — the typed [`LabelError`] returned on any malformed input.
 //! - [`env`](mod@env)   — the injected [`Environment`] (node values, diagram default die).
@@ -27,8 +27,7 @@
 //! The simulation engine (`sim-engine`, milestone #3) links this crate directly
 //! and depends on these names. They are **frozen** — internal details may be
 //! refined, but renaming any of them is a breaking change that requires
-//! updating the `sim-engine` M1 prompt, which is written against these exact
-//! names:
+//! coordinating downstream engine updates:
 //!
 //! ```ignore
 //! fn evaluate_flow_rate(label: &str, env: &impl Environment, rng: &mut impl Rng)
@@ -38,24 +37,28 @@
 //! plus the [`FlowRate`] return type, [`Environment`] and [`Rng`] traits, and
 //! the [`LabelError`] error type.
 //!
-//! ## Milestone 1 scope
+//! ## Current flow-rate scope
 //!
-//! M1 implements exactly **one** label form: a fixed non-negative integer flow
-//! rate (`0`, `2`, `13`). An absent, empty, or whitespace-only label evaluates
-//! to the default rate `1`. Every other grammar form (dice, intervals,
+//! The crate implements fixed non-negative integer flow rates (`0`, `2`, `13`)
+//! and the lowercase `all` flow-rate form. An absent, empty, or whitespace-only
+//! label evaluates to the default fixed rate `1`. `all` is lowercase-only;
+//! surrounding whitespace is accepted, while casing variants (`All`, `ALL`) and
+//! mixed-token forms (`all 1`, `1 all`, `all all`) are
+//! [`LabelError::Parse`] errors. Every other grammar form (dice, intervals,
 //! multipliers, percentages, conditions, ranges, modifiers, triggers, the
 //! function library, register formulas) and any WASM build are deferred to
-//! later milestones and are added one form at a time — the deferred forms are
-//! enumerated above, and each module's docs describe how it grows.
+//! later milestones and are added one form at a time.
 //!
-//! Evaluation is pure and deterministic. M1's single form uses neither the
-//! [`Environment`] nor the [`Rng`], so its results are seed-independent; both
-//! interfaces still exist now so later forms slot in without an API change.
+//! Evaluation is pure and deterministic. Fixed-integer and `all` forms use
+//! neither the [`Environment`] nor the [`Rng`], so their results are
+//! seed-independent; both interfaces still exist now so later forms slot in
+//! without an API change. Cross-repo rollout order: land this `sim-expression`
+//! contract first, then update `sim-engine/src/flow.rs` to consume
+//! [`FlowRate`] instead of a raw integer.
 
 // --- Module declarations -------------------------------------------------
 //
-// Each module is implemented by its own milestone-1 task and starts as a
-// minimal stub. The pipeline modules:
+// The pipeline modules:
 pub mod ast;
 pub mod eval;
 pub mod token;
