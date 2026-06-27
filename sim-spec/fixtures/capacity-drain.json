@@ -1,0 +1,22 @@
+{
+  "name": "capacity drain",
+  "description": "A capacity-limited pool drains overflow, destroying excess pulled from the origin pool.",
+  "diagram": {
+    "version": 1,
+    "name": "capacity drain",
+    "nodes": [
+      { "id": "pool_a", "type": "pool", "label": "A", "showInChart": true, "resources": { "default": 10 } },
+      { "id": "pool_b", "type": "pool", "label": "B", "showInChart": true, "resources": { "default": 0 }, "capacity": 3, "overflowAction": "drain" }
+    ],
+    "connections": [
+      { "id": "pull", "kind": "resource", "originId": "pool_a", "targetId": "pool_b", "label": "5" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 3 },
+  "expect": {
+    "series": {
+      "pool_a": [10, 5, 0, 0],
+      "pool_b": [0, 3, 3, 3]
+    }
+  }
+}

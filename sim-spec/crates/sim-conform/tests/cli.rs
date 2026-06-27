@@ -49,6 +49,10 @@ fn committed_fixtures() -> Vec<PathBuf> {
         "bathtub-equilibrium.json",
         "bathtub-growth.json",
         "bathtub-saturation.json",
+        "capacity-block.json",
+        "capacity-drain.json",
+        "pool-to-pool-transfer.json",
+        "source-capacity-saturation.json",
         "tap-and-bucket.json",
     ] {
         assert!(

@@ -1,0 +1,22 @@
+{
+  "name": "pool to pool transfer",
+  "description": "Pool B pulls 1 per step from Pool A's start-of-step snapshot until A is empty.",
+  "diagram": {
+    "version": 1,
+    "name": "pool to pool transfer",
+    "nodes": [
+      { "id": "pool_a", "type": "pool", "label": "A", "showInChart": true, "resources": { "default": 7 } },
+      { "id": "pool_b", "type": "pool", "label": "B", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "pull", "kind": "resource", "originId": "pool_a", "targetId": "pool_b", "label": "1" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 8 },
+  "expect": {
+    "series": {
+      "pool_a": [7, 6, 5, 4, 3, 2, 1, 0, 0],
+      "pool_b": [0, 1, 2, 3, 4, 5, 6, 7, 7]
+    }
+  }
+}

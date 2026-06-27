@@ -10,9 +10,10 @@
 //! The M1 slice it implements: step 0 records each pool's initial held count
 //! (sum of `resources`); for each executed step `t ≥ 1`, every automatic source
 //! fires and pushes its outgoing connection's integer flow-rate `r` into the
-//! target pool, and every automatic drain pulls from its source pool using the
-//! source pool's start-of-step snapshot. Integer drain labels pull
-//! `min(r, snapshot)`, and `"all"` pulls the full snapshot. The connection
+//! target pool, and every pull connection reads from the origin pool's
+//! start-of-step snapshot. Integer pull labels move `min(r, snapshot)`, and
+//! `"all"` moves the full snapshot. Capacity limits clamp accepted inbound;
+//! drain overflow destroys excess from a pool-to-pool origin. The connection
 //! `label` is a JSON **string** (e.g. `"1"` or `"all"`).
 
 // Constructed by `conform` (sim-spec-kkq) for `--engine reference`; until then it
@@ -41,9 +42,17 @@ impl Adapter for ReferenceAdapter {
 fn simulate(diagram: &Diagram, steps: u64) -> Result<AdapterOutput, AdapterError> {
     // Current held value of every pool (charted or not), id -> value.
     let mut value: BTreeMap<&str, i64> = BTreeMap::new();
+    let mut pool_limits: BTreeMap<&str, PoolLimit> = BTreeMap::new();
     for node in &diagram.nodes {
-        if let Node::Pool(_) = node {
+        if let Node::Pool(pool) = node {
             value.insert(node.id(), node.initial_count().unwrap_or(0));
+            pool_limits.insert(
+                node.id(),
+                PoolLimit {
+                    capacity: pool.capacity,
+                    overflow: OverflowAction::from_option(pool.overflow_action.as_deref()),
+                },
+            );
         }
     }
 
@@ -60,6 +69,7 @@ fn simulate(diagram: &Diagram, steps: u64) -> Result<AdapterOutput, AdapterError
     // rejection; the adapter focuses on the behavior it can execute.
     let mut source_pushes: Vec<(&str, i64)> = Vec::new();
     let mut drain_pulls: Vec<(&str, PullRate)> = Vec::new();
+    let mut pool_pulls: Vec<(&str, &str, PullRate)> = Vec::new();
     for conn in &diagram.connections {
         let origin = diagram.nodes.iter().find(|n| n.id() == conn.origin_id);
         let target = diagram.nodes.iter().find(|n| n.id() == conn.target_id);
@@ -70,6 +80,13 @@ fn simulate(diagram: &Diagram, steps: u64) -> Result<AdapterOutput, AdapterError
             }
             (Some(Node::Pool(_)), Some(target)) if is_automatic_drain(target) => {
                 drain_pulls.push((conn.origin_id.as_str(), parse_pull_rate(&conn.label)?));
+            }
+            (Some(Node::Pool(_)), Some(Node::Pool(_))) => {
+                pool_pulls.push((
+                    conn.origin_id.as_str(),
+                    conn.target_id.as_str(),
+                    parse_pull_rate(&conn.label)?,
+                ));
             }
             _ => {}
         }
@@ -82,20 +99,39 @@ fn simulate(diagram: &Diagram, steps: u64) -> Result<AdapterOutput, AdapterError
 
         for &(target, rate) in &source_pushes {
             if snapshot.contains_key(target) {
+                let accepted = accepted_by_target(target, rate, &snapshot, &pool_limits);
                 let total = inbound.entry(target).or_default();
-                *total = total.saturating_add(rate);
+                *total = total.saturating_add(accepted);
             }
         }
 
         for &(origin, rate) in &drain_pulls {
             if let Some(available) = snapshot.get(origin).copied() {
-                let pulled = match rate {
-                    PullRate::Fixed(rate) => rate.min(available),
-                    PullRate::All => available,
-                };
+                let pulled = requested_pull(rate, available);
                 let total = outbound.entry(origin).or_default();
                 *total = total.saturating_add(pulled);
             }
+        }
+
+        for &(origin, target, rate) in &pool_pulls {
+            let Some(available) = snapshot.get(origin).copied() else {
+                continue;
+            };
+            if !snapshot.contains_key(target) {
+                continue;
+            }
+
+            let requested = requested_pull(rate, available);
+            let accepted = accepted_by_target(target, requested, &snapshot, &pool_limits);
+            let origin_loss = match pool_limits.get(target).map(|limit| limit.overflow) {
+                Some(OverflowAction::Drain) => requested,
+                _ => accepted,
+            };
+
+            let outbound_total = outbound.entry(origin).or_default();
+            *outbound_total = outbound_total.saturating_add(origin_loss);
+            let inbound_total = inbound.entry(target).or_default();
+            *inbound_total = inbound_total.saturating_add(accepted);
         }
 
         for (pool_id, current) in value.iter_mut() {
@@ -112,6 +148,50 @@ fn simulate(diagram: &Diagram, steps: u64) -> Result<AdapterOutput, AdapterError
     }
 
     Ok(AdapterOutput { series })
+}
+
+#[derive(Clone, Copy)]
+struct PoolLimit {
+    capacity: Option<i64>,
+    overflow: OverflowAction,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverflowAction {
+    Block,
+    Drain,
+}
+
+impl OverflowAction {
+    fn from_option(value: Option<&str>) -> Self {
+        match value {
+            Some("drain") => Self::Drain,
+            _ => Self::Block,
+        }
+    }
+}
+
+fn requested_pull(rate: PullRate, available: i64) -> i64 {
+    match rate {
+        PullRate::Fixed(rate) => rate.min(available),
+        PullRate::All => available,
+    }
+}
+
+fn accepted_by_target(
+    target: &str,
+    requested: i64,
+    snapshot: &BTreeMap<&str, i64>,
+    pool_limits: &BTreeMap<&str, PoolLimit>,
+) -> i64 {
+    match pool_limits.get(target).and_then(|limit| limit.capacity) {
+        Some(capacity) => {
+            let current = snapshot.get(target).copied().unwrap_or(0);
+            let free = capacity.saturating_sub(current).max(0);
+            requested.min(free)
+        }
+        None => requested,
+    }
 }
 
 /// A source fires iff it is automatic. M1 sources require `activationMode:
@@ -235,6 +315,38 @@ mod tests {
             ],
             "connections": [
                 { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": drain_label }
+            ]
+        })
+    }
+
+    fn pool_to_pool(
+        initial_a: i64,
+        initial_b: i64,
+        capacity_b: Option<i64>,
+        overflow_b: Option<&str>,
+        label: &str,
+    ) -> serde_json::Value {
+        let mut pool_b = serde_json::json!({
+            "id": "pool_b",
+            "type": "pool",
+            "showInChart": true,
+            "resources": { "default": initial_b }
+        });
+        if let Some(capacity) = capacity_b {
+            pool_b["capacity"] = serde_json::json!(capacity);
+        }
+        if let Some(overflow) = overflow_b {
+            pool_b["overflowAction"] = serde_json::json!(overflow);
+        }
+
+        serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "pool_a", "type": "pool", "showInChart": true, "resources": { "default": initial_a } },
+                pool_b
+            ],
+            "connections": [
+                { "id": "pull", "kind": "resource", "originId": "pool_a", "targetId": "pool_b", "label": label }
             ]
         })
     }
@@ -452,5 +564,40 @@ mod tests {
             Err(AdapterError::Protocol(m)) => assert!(m.contains("invalid flow-rate label")),
             other => panic!("expected Protocol error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn pool_to_pool_transfer_stalls_when_origin_empty() {
+        let out = ReferenceAdapter
+            .run(&input(pool_to_pool(7, 0, None, None, "1"), 8))
+            .unwrap();
+        assert_eq!(out.series["pool_a"], vec![7, 6, 5, 4, 3, 2, 1, 0, 0]);
+        assert_eq!(out.series["pool_b"], vec![0, 1, 2, 3, 4, 5, 6, 7, 7]);
+    }
+
+    #[test]
+    fn capacity_block_refuses_excess() {
+        let out = ReferenceAdapter
+            .run(&input(pool_to_pool(10, 0, Some(3), Some("block"), "5"), 3))
+            .unwrap();
+        assert_eq!(out.series["pool_a"], vec![10, 7, 7, 7]);
+        assert_eq!(out.series["pool_b"], vec![0, 3, 3, 3]);
+    }
+
+    #[test]
+    fn capacity_drain_destroys_excess() {
+        let out = ReferenceAdapter
+            .run(&input(pool_to_pool(10, 0, Some(3), Some("drain"), "5"), 3))
+            .unwrap();
+        assert_eq!(out.series["pool_a"], vec![10, 5, 0, 0]);
+        assert_eq!(out.series["pool_b"], vec![0, 3, 3, 3]);
+    }
+
+    #[test]
+    fn source_to_capacity_pool_saturates() {
+        let mut diagram = tap_and_bucket("2", 0, true);
+        diagram["nodes"][1]["capacity"] = serde_json::json!(5);
+        let out = ReferenceAdapter.run(&input(diagram, 5)).unwrap();
+        assert_eq!(out.series["pool"], vec![0, 2, 4, 5, 5, 5]);
     }
 }

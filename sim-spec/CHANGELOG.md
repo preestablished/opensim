@@ -48,15 +48,23 @@ The initial language-neutral contract: the minimal slice needed for
   `"resource"`), `originId`, `targetId`, and a flow-rate `label`. The `label` is
   a **JSON string** constrained to non-negative-integer syntax
   (`^(0|[1-9][0-9]*)$`) or the literal `"all"`. `"all"` is valid only on
-  pool-to-drain connections and means the source pool's full start-of-step
-  snapshot. Labels are deliberately strings, not numbers, to reserve the seam
+  pull connections and means the origin pool's full start-of-step snapshot.
+  Labels are deliberately strings, not numbers, to reserve the seam
   where a future `sim-expression` grammar widens them.
 - **Integer-only:** resource counts and flow rates are non-negative integers;
   fractional values are rejected. `additionalProperties: false` at every level.
-- Referential endpoint constraints (source-to-pool or pool-to-drain only),
-  endpoint-sensitive `"all"` checks, at-most-one outbound pool-to-drain
-  connection per pool, and cross-reference checks are enforced by the runner's
-  `validate`, not by the JSON Schema (which cannot resolve references by value).
+- Referential endpoint constraints (source-to-pool, pool-to-drain, or
+  pool-to-pool), endpoint-sensitive `"all"` checks, outbound pull cardinality,
+  capacity inbound cardinality, and cross-reference checks are enforced by the
+  runner's `validate`, not by the JSON Schema (which cannot resolve references
+  by value).
+- **Additive capacity/pull extension, still `version: 1`:** `pool` nodes now
+  accept optional `capacity` (non-negative integer) and `overflowAction`
+  (`"block"` or `"drain"`, requiring `capacity`; omitted action defaults to
+  block). `pool-to-pool` resource connections are now valid pull connections,
+  including `"all"` labels. `validate` rejects resource self-loops, initial
+  resources over capacity, more than one outbound pull per origin pool, and more
+  than one inbound connection to a capacity pool.
 
 ### Behavior — normative M1 step semantic (`docs/contract-m1.md`)
 
@@ -87,6 +95,11 @@ The initial language-neutral contract: the minimal slice needed for
   equilibrium `[0, 1, 1, 1, 1, 1]`, saturation/no-negative behavior, and
   drain-all emptying from the start-of-step snapshot. Their `expect.series`
   includes only charted pools; drains never appear as series keys.
+- **Pool pull/capacity fixtures** pin the additive extension: pool-to-pool
+  transfer (`A [7, 6, 5, 4, 3, 2, 1, 0, 0]`, `B [0, 1, 2, 3, 4, 5, 6, 7, 7]`),
+  capacity block (`A [10, 7, 7, 7]`, `B [0, 3, 3, 3]`), capacity drain
+  (`A [10, 5, 0, 0]`, `B [0, 3, 3, 3]`), and source capacity saturation
+  (`[0, 2, 4, 5, 5, 5]`).
 
 ### Runner (`crates/sim-conform`)
 

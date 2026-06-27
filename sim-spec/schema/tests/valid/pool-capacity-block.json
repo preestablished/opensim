@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "pool capacity block",
+  "nodes": [
+    {
+      "id": "pool",
+      "type": "pool",
+      "resources": {
+        "default": 0
+      },
+      "capacity": 3,
+      "overflowAction": "block"
+    }
+  ],
+  "connections": []
+}

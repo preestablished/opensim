@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "unknown overflow action",
+  "nodes": [
+    {
+      "id": "pool",
+      "type": "pool",
+      "resources": {
+        "default": 0
+      },
+      "capacity": 5,
+      "overflowAction": "explode"
+    }
+  ],
+  "connections": []
+}

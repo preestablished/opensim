@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "source to pool capacity",
+  "nodes": [
+    {
+      "id": "src",
+      "type": "source",
+      "activationMode": "automatic"
+    },
+    {
+      "id": "pool",
+      "type": "pool",
+      "resources": {
+        "default": 0
+      },
+      "capacity": 5
+    }
+  ],
+  "connections": [
+    {
+      "id": "fill",
+      "kind": "resource",
+      "originId": "src",
+      "targetId": "pool",
+      "label": "2"
+    }
+  ]
+}

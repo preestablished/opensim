@@ -1,0 +1,22 @@
+{
+  "name": "capacity block",
+  "description": "A capacity-limited pool blocks overflow, leaving refused excess in the origin pool.",
+  "diagram": {
+    "version": 1,
+    "name": "capacity block",
+    "nodes": [
+      { "id": "pool_a", "type": "pool", "label": "A", "showInChart": true, "resources": { "default": 10 } },
+      { "id": "pool_b", "type": "pool", "label": "B", "showInChart": true, "resources": { "default": 0 }, "capacity": 3, "overflowAction": "block" }
+    ],
+    "connections": [
+      { "id": "pull", "kind": "resource", "originId": "pool_a", "targetId": "pool_b", "label": "5" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 3 },
+  "expect": {
+    "series": {
+      "pool_a": [10, 7, 7, 7],
+      "pool_b": [0, 3, 3, 3]
+    }
+  }
+}

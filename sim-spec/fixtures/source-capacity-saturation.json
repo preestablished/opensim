@@ -1,0 +1,21 @@
+{
+  "name": "source capacity saturation",
+  "description": "A source-fed capacity pool accepts only free space and then saturates.",
+  "diagram": {
+    "version": 1,
+    "name": "source capacity saturation",
+    "nodes": [
+      { "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "label": "Bucket", "showInChart": true, "resources": { "default": 0 }, "capacity": 5 }
+    ],
+    "connections": [
+      { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 5 },
+  "expect": {
+    "series": {
+      "pool": [0, 2, 4, 5, 5, 5]
+    }
+  }
+}

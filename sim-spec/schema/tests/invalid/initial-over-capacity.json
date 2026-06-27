@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "initial over capacity",
+  "nodes": [
+    {
+      "id": "pool",
+      "type": "pool",
+      "resources": {
+        "default": 6
+      },
+      "capacity": 5
+    }
+  ],
+  "connections": []
+}

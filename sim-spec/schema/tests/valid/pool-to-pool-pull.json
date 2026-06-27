@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "name": "pool to pool",
+  "name": "pool to pool pull",
   "nodes": [
     {
       "id": "pool_a",
@@ -23,7 +23,7 @@
   ],
   "connections": [
     {
-      "id": "bad",
+      "id": "pull",
       "kind": "resource",
       "originId": "pool_a",
       "targetId": "pool_b",

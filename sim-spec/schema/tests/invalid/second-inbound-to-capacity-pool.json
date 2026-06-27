@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "name": "second inbound to capacity pool",
+  "nodes": [
+    {
+      "id": "src_a",
+      "type": "source",
+      "activationMode": "automatic"
+    },
+    {
+      "id": "src_b",
+      "type": "source",
+      "activationMode": "automatic"
+    },
+    {
+      "id": "pool",
+      "type": "pool",
+      "resources": {
+        "default": 0
+      },
+      "capacity": 5
+    }
+  ],
+  "connections": [
+    {
+      "id": "fill_a",
+      "kind": "resource",
+      "originId": "src_a",
+      "targetId": "pool",
+      "label": "1"
+    },
+    {
+      "id": "fill_b",
+      "kind": "resource",
+      "originId": "src_b",
+      "targetId": "pool",
+      "label": "1"
+    }
+  ]
+}

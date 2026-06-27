@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "negative capacity",
+  "nodes": [
+    {
+      "id": "pool",
+      "type": "pool",
+      "resources": {
+        "default": 0
+      },
+      "capacity": -1
+    }
+  ],
+  "connections": []
+}

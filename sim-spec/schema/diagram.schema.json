@@ -63,6 +63,9 @@
       "type": "object",
       "required": ["id", "type", "resources"],
       "additionalProperties": false,
+      "dependentRequired": {
+        "overflowAction": ["capacity"]
+      },
       "properties": {
         "id": { "type": "string" },
         "type": { "const": "pool" },
@@ -74,7 +77,16 @@
           "type": "boolean",
           "description": "Chart-recording flag. When omitted, defaults to false. May be true on a pool."
         },
-        "resources": { "$ref": "#/$defs/resources" }
+        "resources": { "$ref": "#/$defs/resources" },
+        "capacity": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional maximum total resources held by this pool. Omitted means unlimited."
+        },
+        "overflowAction": {
+          "enum": ["block", "drain"],
+          "description": "Behavior when capacity would be exceeded. Requires capacity; omitted with capacity defaults to block."
+        }
       }
     },
     "drainNode": {
@@ -120,11 +132,11 @@
         "kind": { "const": "resource" },
         "originId": {
           "type": "string",
-          "description": "Origin node id. M1 constraints: source-to-pool origins reference a 'source'; pool-to-drain origins reference a 'pool'. The referential and endpoint-pair checks are enforced by the runner's 'validate' rules, not by this schema (JSON Schema cannot resolve cross-references by value)."
+          "description": "Origin node id. M1 constraints: source-to-pool origins reference a 'source'; pull origins reference a 'pool'. The referential and endpoint-pair checks are enforced by the runner's 'validate' rules, not by this schema (JSON Schema cannot resolve cross-references by value)."
         },
         "targetId": {
           "type": "string",
-          "description": "Target node id. M1 constraints: source-to-pool targets reference a 'pool'; pool-to-drain targets reference a 'drain'. Referential and endpoint-pair checks are enforced by 'validate', not by this schema."
+          "description": "Target node id. M1 constraints: source-to-pool and pool-to-pool targets reference a 'pool'; pool-to-drain targets reference a 'drain'. Referential and endpoint-pair checks are enforced by 'validate', not by this schema."
         },
         "label": { "$ref": "#/$defs/flowRateLabel" }
       }
@@ -132,7 +144,7 @@
     "flowRateLabel": {
       "type": "string",
       "pattern": "^(0|[1-9][0-9]*|all)$",
-      "description": "Flow rate as a JSON string (not a number): either 'all' or non-negative-integer syntax with no leading zeros except the literal '0', no sign, and no fraction. Endpoint-sensitive validation rejects 'all' on source-to-pool connections and permits it on pool-to-drain connections."
+      "description": "Flow rate as a JSON string (not a number): either 'all' or non-negative-integer syntax with no leading zeros except the literal '0', no sign, and no fraction. Endpoint-sensitive validation rejects 'all' on source-to-pool connections and permits it on pull connections."
     }
   }
 }

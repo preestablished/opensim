@@ -9,8 +9,8 @@
 //!    enums, `additionalProperties: false`, the string flow-rate `label`, and
 //!    the `showInChart: true`-on-source/drain rejection.
 //! 2. Referential endpoint checks (not expressible in JSON Schema): every
-//!    connection is either source-to-pool or pool-to-drain, and `"all"` is valid
-//!    only on pool-to-drain connections.
+//!    connection is either source-to-pool or a pull (pool-to-drain or
+//!    pool-to-pool), and `"all"` is valid only on pull connections.
 //! 3. Fixture self-consistency rules from `docs/fixture-format.md` (only when the
 //!    input is a fixture, not a bare diagram):
 //!    1. `expect.series` key-set equals the diagram's `showInChart` nodes exactly;
@@ -124,7 +124,22 @@ fn validate_fixture(value: &Value) -> Vec<String> {
 /// Layer 2: connection endpoints must reference existing nodes of a supported pair.
 fn referential_violations(diagram: &Diagram) -> Vec<String> {
     let mut out = Vec::new();
-    let mut pool_to_drain_outbound = BTreeMap::<&str, usize>::new();
+    let mut outbound_pulls = BTreeMap::<&str, usize>::new();
+    let mut inbound_to_capacity_pool = BTreeMap::<&str, usize>::new();
+
+    for node in &diagram.nodes {
+        if let Node::Pool(pool) = node {
+            if let Some(capacity) = pool.capacity {
+                let initial = node.initial_count().unwrap_or(0);
+                if initial > capacity {
+                    out.push(format!(
+                        "pool '{}': initial resources {initial} exceed capacity {capacity}",
+                        pool.id
+                    ));
+                }
+            }
+        }
+    }
 
     for c in &diagram.connections {
         let origin = diagram.nodes.iter().find(|n| n.id() == c.origin_id);
@@ -139,18 +154,33 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                 "connection {}: targetId '{}' references no node",
                 c.id, c.target_id
             )),
-            (Some(Node::Source(_)), Some(Node::Pool(_))) => {
+            (Some(_), Some(_)) if c.origin_id == c.target_id => out.push(format!(
+                "connection {}: self-loop resource connection '{}' -> '{}' is not supported",
+                c.id, c.origin_id, c.target_id
+            )),
+            (Some(Node::Source(_)), Some(Node::Pool(pool))) => {
                 if c.label == "all" {
                     out.push(format!(
-                        "connection {}: label \"all\" is only valid for pool-to-drain",
+                        "connection {}: label \"all\" is only valid for pull connections",
                         c.id
                     ));
                 }
+                if pool.capacity.is_some() {
+                    *inbound_to_capacity_pool
+                        .entry(c.target_id.as_str())
+                        .or_default() += 1;
+                }
             }
             (Some(Node::Pool(_)), Some(Node::Drain(_))) => {
-                *pool_to_drain_outbound
-                    .entry(c.origin_id.as_str())
-                    .or_default() += 1;
+                *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
+            }
+            (Some(Node::Pool(_)), Some(Node::Pool(pool))) => {
+                *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
+                if pool.capacity.is_some() {
+                    *inbound_to_capacity_pool
+                        .entry(c.target_id.as_str())
+                        .or_default() += 1;
+                }
             }
             (Some(_), Some(_)) => out.push(format!(
                 "connection {}: endpoint pair '{} -> {}' is not supported in M1",
@@ -159,10 +189,18 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
         }
     }
 
-    for (pool_id, count) in pool_to_drain_outbound {
+    for (pool_id, count) in outbound_pulls {
         if count > 1 {
             out.push(format!(
-                "pool '{pool_id}' has {count} outbound pool-to-drain resource connections; at most one is allowed"
+                "pool '{pool_id}' has {count} outbound pull resource connections; at most one is allowed"
+            ));
+        }
+    }
+
+    for (pool_id, count) in inbound_to_capacity_pool {
+        if count > 1 {
+            out.push(format!(
+                "capacity pool '{pool_id}' has {count} inbound resource connections; at most one is allowed in M1"
             ));
         }
     }
@@ -338,9 +376,10 @@ mod tests {
 
     #[test]
     fn referential_origin_must_be_source() {
-        // Point originId at the pool (a non-source).
+        // Point originId at the pool itself; pool-to-pool is valid only when it
+        // is not a self-loop.
         let f = GOLDEN.replace(r#""originId": "src""#, r#""originId": "pool""#);
-        assert_violates(&f, "not supported in M1");
+        assert_violates(&f, "self-loop");
     }
 
     #[test]
@@ -451,9 +490,10 @@ mod tests {
 
     #[test]
     fn referential_target_must_be_pool() {
-        // Point targetId at the source (a non-pool).
+        // Point targetId at the source itself; self-loops are rejected before
+        // endpoint-pair checks.
         let f = GOLDEN.replace(r#""targetId": "pool""#, r#""targetId": "src""#);
-        assert_violates(&f, "not supported in M1");
+        assert_violates(&f, "self-loop");
     }
 
     #[test]
@@ -498,7 +538,7 @@ mod tests {
 
     #[test]
     fn bare_diagram_referential_error() {
-        // Schema-valid structure, but originId points at the pool (not a source).
+        // Schema-valid structure, but the pull is a degenerate self-loop.
         let diagram = r#"{
           "version": 1,
           "nodes": [
@@ -509,7 +549,7 @@ mod tests {
             { "id": "c1", "kind": "resource", "originId": "pool", "targetId": "pool", "label": "1" }
           ]
         }"#;
-        assert_violates(diagram, "not supported in M1");
+        assert_violates(diagram, "self-loop");
     }
 
     #[test]
@@ -524,7 +564,7 @@ mod tests {
             { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "all" }
           ]
         }"#;
-        assert_violates(diagram, "only valid for pool-to-drain");
+        assert_violates(diagram, "only valid for pull");
     }
 
     #[test]
@@ -621,5 +661,66 @@ mod tests {
           ]
         }"#;
         assert_violates(diagram, "at most one");
+    }
+
+    #[test]
+    fn bare_valid_pool_to_pool_pull_diagram() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "pool_a", "type": "pool", "showInChart": true, "resources": { "default": 3 } },
+            { "id": "pool_b", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "pull", "kind": "resource", "originId": "pool_a", "targetId": "pool_b", "label": "all" }
+          ]
+        }"#;
+        assert_valid(diagram);
+    }
+
+    #[test]
+    fn at_most_one_outbound_pull_connection_per_pool() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 3 } },
+            { "id": "target_a", "type": "pool", "resources": { "default": 0 } },
+            { "id": "target_b", "type": "pool", "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "pull_a", "kind": "resource", "originId": "pool", "targetId": "target_a", "label": "1" },
+            { "id": "pull_b", "kind": "resource", "originId": "pool", "targetId": "target_b", "label": "1" }
+          ]
+        }"#;
+        assert_violates(diagram, "outbound pull");
+    }
+
+    #[test]
+    fn initial_resources_must_not_exceed_capacity() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "pool", "type": "pool", "resources": { "default": 4 }, "capacity": 3 }
+          ],
+          "connections": []
+        }"#;
+        assert_violates(diagram, "exceed capacity");
+    }
+
+    #[test]
+    fn capacity_pool_allows_at_most_one_inbound_connection() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src_a", "type": "source", "activationMode": "automatic" },
+            { "id": "src_b", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "resources": { "default": 0 }, "capacity": 3 }
+          ],
+          "connections": [
+            { "id": "fill_a", "kind": "resource", "originId": "src_a", "targetId": "pool", "label": "1" },
+            { "id": "fill_b", "kind": "resource", "originId": "src_b", "targetId": "pool", "label": "1" }
+          ]
+        }"#;
+        assert_violates(diagram, "inbound resource connections");
     }
 }

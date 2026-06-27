@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "overflow action without capacity",
+  "nodes": [
+    {
+      "id": "pool",
+      "type": "pool",
+      "resources": {
+        "default": 0
+      },
+      "overflowAction": "block"
+    }
+  ],
+  "connections": []
+}

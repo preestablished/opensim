@@ -95,6 +95,10 @@ pub struct PoolNode {
     #[serde(rename = "showInChart", default)]
     pub show_in_chart: bool,
     pub resources: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub capacity: Option<i64>,
+    #[serde(rename = "overflowAction", default)]
+    pub overflow_action: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,7 +113,8 @@ pub struct DrainNode {
 }
 
 /// A resource connection. M1 endpoint constraints (enforced by `validate`):
-/// source-to-pool and pool-to-drain only, with endpoint-sensitive label rules.
+/// source-to-pool and pull connections (pool-to-drain or pool-to-pool), with
+/// endpoint-sensitive label rules.
 #[derive(Debug, Deserialize)]
 pub struct Connection {
     pub id: String,

@@ -19,9 +19,11 @@ that M1 exercises. The original tap-and-bucket shape covers `source` nodes
 pushing into `pool` nodes over `resource` connections. The Drain bathtub
 extension adds `drain` nodes reached from pools by pool-to-drain `resource`
 connections whose flow-rate label is either a non-negative integer string or the
-literal string `"all"`. Anything beyond that slice (other node types, other label
-forms, capacity, colors beyond the implicit default, state connections,
-randomness) is **out of scope** and must not be pre-authored.
+literal string `"all"`. The capacity/overflow extension adds pool-to-pool pull
+connections and optional pool capacity with block/drain overflow. Anything
+beyond that slice (other node types, other label forms, colors beyond the
+implicit default, state connections, randomness) is **out of scope** and must not
+be pre-authored.
 
 ---
 
@@ -52,8 +54,9 @@ rule, not the rule itself — implement from the rule, do not curve-fit the arra
 
 M1 uses only the directly-observable subset of the two-phase synchronous step
 model from `02-simulation-engine.md`. M1 supports the original `source → pool`
-topology and the bathtub topology `source → pool → drain`, with no capacity, no
-contention, and no randomness. The step model is therefore still a small
+topology, the bathtub topology `source → pool → drain`, and pool-to-pool pull
+connections with optional capacity on pools. It still has no multi-inbound
+capacity contention and no randomness. The step model is therefore still a small
 snapshot/stage/commit subset:
 
 **Step 0 (baseline, no firing).**
@@ -74,21 +77,28 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    target, where `r` is the connection's integer flow rate (the parsed `label`,
    see §3). In M1 each source output targets a pool, and `"all"` is not a valid
    source-to-pool label.
-4. A firing **`drain`** is **pull-in only** and destroys what it pulls. For each
-   incoming pool-to-drain `resource` connection, it evaluates the connection's
-   flow-rate label against the **source pool's start-of-step snapshot**:
+4. A **pull connection** is either pool-to-drain or pool-to-pool. It evaluates
+   the connection's flow-rate label against the **origin pool's start-of-step
+   snapshot**:
    - an integer label pulls `min(r, snapshot)` units, where `r` is the parsed
      non-negative integer rate;
-   - the label `"all"` pulls the source pool's full start-of-step snapshot.
-   Drains hold no resources after a step; pulled units leave the economy
-   permanently.
-5. Commit all staged source pushes and drain pulls together. A **`pool`**'s value
-   at step `t` equals its value at `t - 1` plus inbound source pushes staged this
-   step minus outbound drain pulls staged from that pool this step. Commit code
-   must defensively clamp at zero rather than allowing a negative pool value; with
-   the snapshot rules above, a conforming single-drain bathtub diagram will never
-   need that clamp. There is **no capacity limit** in M1, so inbound is never
-   clamped.
+   - the label `"all"` pulls the origin pool's full start-of-step snapshot.
+   A firing **`drain`** is pull-in only and destroys what it pulls. A pool-to-pool
+   pull stages accepted units into the target pool and stages the corresponding
+   loss from the origin pool.
+5. A pool with no `capacity` accepts all inbound. A pool with `capacity` has
+   start-of-step free space `capacity - snapshot` clamped at zero. Inbound to
+   that pool accepts `min(requested, free)`. With `overflowAction: "block"` (and
+   by default when `overflowAction` is omitted), excess is refused and remains in
+   the origin pool. With `overflowAction: "drain"`, excess is destroyed: for a
+   pool-to-pool pull, the origin loses the full requested amount while the target
+   gains only the accepted amount. This means a full drain-overflow target can
+   keep draining its origin to zero.
+6. Commit all staged source pushes and pulls together. A **`pool`**'s value at
+   step `t` equals its value at `t - 1` plus accepted inbound staged this step
+   minus outbound staged from that pool this step. Commit code must defensively
+   clamp at zero rather than allowing a negative pool value; with the snapshot
+   rules above, conforming M1 diagrams should not need that clamp.
 
 A pool's **value at any step** is defined as the **sum of its per-color
 `resources` counts**. In M1 the only color is the implicit `"default"`, so a
@@ -146,6 +156,69 @@ automatic `drain` pulls from that pool with label `"all"`, with `run.steps = 2`:
 `"all"` is therefore the full start-of-step pool snapshot, not "everything after
 same-step inbound pushes."
 
+### Worked instance — pool-to-pool transfer
+
+Pool B pulls `1` per step from Pool A, A starts at `7`, B starts at `0`, and
+`run.steps = 8`:
+
+| step | A start snapshot | staged flow | A value | B value |
+|-----:|-----------------:|-------------|--------:|--------:|
+| 0 | 7 | baseline, no firing | 7 | 0 |
+| 1 | 7 | B pulls 1 from A | 6 | 1 |
+| 2 | 6 | B pulls 1 from A | 5 | 2 |
+| 3 | 5 | B pulls 1 from A | 4 | 3 |
+| 4 | 4 | B pulls 1 from A | 3 | 4 |
+| 5 | 3 | B pulls 1 from A | 2 | 5 |
+| 6 | 2 | B pulls 1 from A | 1 | 6 |
+| 7 | 1 | B pulls 1 from A | 0 | 7 |
+| 8 | 0 | B pulls 0 from A | 0 | 7 |
+
+A series = **`[7, 6, 5, 4, 3, 2, 1, 0, 0]`**; B series =
+**`[0, 1, 2, 3, 4, 5, 6, 7, 7]`**.
+
+### Worked instance — capacity with `block`
+
+Pool B has `capacity: 3` and `overflowAction: "block"`. B pulls `5` per step
+from A, A starts at `10`, B starts at `0`, and `run.steps = 3`:
+
+| step | staged flow | A value | B value |
+|-----:|-------------|--------:|--------:|
+| 0 | baseline, no firing | 10 | 0 |
+| 1 | B requests 5, accepts 3, refuses 2 | 7 | 3 |
+| 2 | B requests 5, accepts 0, refuses 5 | 7 | 3 |
+| 3 | B requests 5, accepts 0, refuses 5 | 7 | 3 |
+
+A series = **`[10, 7, 7, 7]`**; B series = **`[0, 3, 3, 3]`**.
+
+### Worked instance — capacity with `drain`
+
+Same as the block case, except B has `overflowAction: "drain"`:
+
+| step | staged flow | A value | B value |
+|-----:|-------------|--------:|--------:|
+| 0 | baseline, no firing | 10 | 0 |
+| 1 | B requests 5, accepts 3, destroys 2 | 5 | 3 |
+| 2 | B requests 5, accepts 0, destroys 5 | 0 | 3 |
+| 3 | B requests 0, accepts 0, destroys 0 | 0 | 3 |
+
+A series = **`[10, 5, 0, 0]`**; B series = **`[0, 3, 3, 3]`**.
+
+### Worked instance — source to capacity saturation
+
+A source pushes `2` per step into a pool with `capacity: 5`, starting at `0`,
+with `run.steps = 5`:
+
+| step | staged flow | pool value |
+|-----:|-------------|-----------:|
+| 0 | baseline, no firing | 0 |
+| 1 | source pushes 2, pool accepts 2 | 2 |
+| 2 | source pushes 2, pool accepts 2 | 4 |
+| 3 | source pushes 2, pool accepts 1 | 5 |
+| 4 | source pushes 2, pool accepts 0 | 5 |
+| 5 | source pushes 2, pool accepts 0 | 5 |
+
+Pool series = **`[0, 2, 4, 5, 5, 5]`**.
+
 ---
 
 ## 3. Field-name table (pinned)
@@ -183,7 +256,7 @@ the version only when an existing valid diagram would be reinterpreted, rejected
 or require migration.
 
 M1 does not define the other fields from `10`
-(`settings`/`position`/`flowMode`/`capacity` and any editor-only fields); the
+(`settings`/`position`/`flowMode` and any editor-only fields); the
 schema **rejects** them under `additionalProperties: false`. (The optional
 top-level `id`/`name` above are the exception: permitted but ignored by the M1
 step semantic.) The complete canonical tap & bucket `diagram`
@@ -206,6 +279,8 @@ canonical structure rather than each inventing one.
 | Field | Required | M1 type / values | Meaning |
 |-------|:--------:|------------------|---------|
 | `resources` | yes | object `{ "default": <non-negative integer> }` | Initial held counts, keyed by color id. M1 has exactly one implicit color, id **`"default"`** (e.g. `{ "default": 0 }`). The object is **closed**: `"default"` is the only permitted key (`additionalProperties: false`) and it is required. The pool's value is the **sum** of these counts. Keyed-by-color shape matches `10`; later color milestones add keys instead of changing the field's type. |
+| `capacity` | no | non-negative integer | Optional maximum total held by the pool. Omitted means unlimited capacity. Initial `resources["default"]` must not exceed capacity. |
+| `overflowAction` | no | `"block"` \| `"drain"` | Requires `capacity`. When `capacity` is present and `overflowAction` is omitted, the default action is **`"block"`**. `"block"` refuses excess; `"drain"` destroys excess pulled from a pool origin. |
 
 ### Drain (additional constraints)
 
@@ -226,26 +301,30 @@ from a pool through an incoming `resource` connection and destroy them.
 |-------|:--------:|------------------|---------|
 | `id` | yes | string | Unique connection id. |
 | `kind` | yes | `"resource"` | The only connection kind in M1. |
-| `originId` | yes | string | Must reference either a **`source`** for source-to-pool flow or a **`pool`** for pool-to-drain flow. |
-| `targetId` | yes | string | Must reference either a **`pool`** for source-to-pool flow or a **`drain`** for pool-to-drain flow. |
+| `originId` | yes | string | Must reference either a **`source`** for source-to-pool flow or a **`pool`** for pull flow. |
+| `targetId` | yes | string | Must reference either a **`pool`** for source-to-pool or pool-to-pool flow or a **`drain`** for pool-to-drain flow. |
 | `label` | yes | string matching the broad M1 label pattern (see below) | The flow rate, encoded as a **JSON string**. |
 
-The two valid M1 resource-connection endpoint pairs are **source-to-pool** and
-**pool-to-drain**. The valid endpoint/label combinations are:
+The three valid M1 resource-connection endpoint pairs are **source-to-pool**,
+**pool-to-drain**, and **pool-to-pool**. A resource connection whose `originId`
+equals `targetId` is a rejected self-loop. The valid endpoint/label combinations
+are:
 
 - **source-to-pool:** `label` must be a non-negative integer string matching
   `^(0|[1-9][0-9]*)$`; `"all"` is invalid on source output because a source has
   unlimited supply.
-- **pool-to-drain:** `label` may be either a non-negative integer string matching
+- **pool-to-drain** and **pool-to-pool:** `label` may be either a non-negative integer string matching
   `^(0|[1-9][0-9]*)$` or the literal string `"all"`.
 
 For schema implementation, the copy-pasteable broad M1 label pattern is
 `^(0|[1-9][0-9]*|all)$`. JSON Schema owns the closed object shapes, node type
 enum, connection kind, and broad label syntax. `validate.rs` owns the
 value-based checks that require resolved ids: ids must exist, referenced node
-types must match one of the valid endpoint pairs, `"all"` must be rejected unless
-the resolved endpoint pair is pool-to-drain, and each pool may have **at most
-one** outbound pool-to-drain resource connection.
+types must match one of the valid endpoint pairs, self-loops are rejected,
+`"all"` must be rejected unless the resolved endpoint pair is a pull, each pool
+may have **at most one** outbound pull resource connection, each capacity pool may
+have **at most one** inbound resource connection, and initial resources must not
+exceed declared capacity.
 
 ### M1 topology cardinality
 
@@ -254,13 +333,15 @@ M1 accepts the following topology family:
 - one or more `source` nodes;
 - one or more `pool` nodes;
 - zero or more `drain` nodes;
-- every `resource` connection is either source-to-pool or pool-to-drain;
+- every `resource` connection is source-to-pool, pool-to-drain, or pool-to-pool;
 - every `source` has at least one outbound source-to-pool connection and no
   inbound resource connections;
 - every `drain` has at least one inbound pool-to-drain connection and no outbound
   resource connections;
-- every `pool` may have any number of inbound source-to-pool connections, but at
-  most one outbound pool-to-drain connection.
+- every `pool` may have any number of inbound source-to-pool or pool-to-pool
+  connections unless it declares capacity;
+- every pool with `capacity` may have at most one inbound resource connection;
+- every `pool` may have at most one outbound pull connection.
 
 The canonical tap-and-bucket fixture is the smallest no-drain member of this
 family. The canonical bathtub fixture is the smallest drain member: one source,
@@ -273,7 +354,7 @@ literal `"all"` or a non-negative integer string matching `^(0|[1-9][0-9]*)$`
 (no leading zeros except the literal `"0"`; no sign; no fraction). Implementors
 parse an integer label to obtain the fixed rate `r`; `"all"` means the full
 start-of-step snapshot available at the origin pool and is valid for
-pool-to-drain connections. Source-to-pool `"all"` is invalid. This deliberately
+pull connections. Source-to-pool `"all"` is invalid. This deliberately
 matches the canonical raw-text `label` field in `04`/`05`/`10` and **reserves the
 seam** where a future `sim-expression` grammar widens the label to full
 expressions. Moving from string→number later would be a breaking schema change,
@@ -339,7 +420,8 @@ Downstream validation tests for the drain extension should include rejections fo
 `expect.series`; source-to-pool with label `"all"`; pool-to-source,
 source-to-drain, drain-to-pool, and drain-to-source endpoints; a source with an
 inbound resource connection; a drain with an outbound resource connection; and
-more than one outbound pool-to-drain connection from the same pool.
+more than one outbound pull connection from the same pool; and more than one
+inbound connection to a capacity pool.
 
 ---
 
@@ -416,9 +498,9 @@ fixtures.
 
 If any proposed M1 work would introduce another node type beyond `source`,
 `pool`, and `drain`; another flow-rate label form beyond non-negative integer
-strings and `"all"`; capacity logic; additional colors; state connections; or
-random behavior, it does **not** belong to M1 — drop it. The surface grows one
-small behavior slice at a time, in lockstep with the engine that implements it,
-so the conformance suite stays green and meaningful. Changes to anything pinned
-in this document require a deliberate edit plus a schema/behavior changelog
-entry.
+strings and `"all"`; multi-inbound capacity contention; additional colors; state
+connections; or random behavior, it does **not** belong to M1 — drop it. The
+surface grows one small behavior slice at a time, in lockstep with the engine
+that implements it, so the conformance suite stays green and meaningful. Changes
+to anything pinned in this document require a deliberate edit plus a
+schema/behavior changelog entry.
