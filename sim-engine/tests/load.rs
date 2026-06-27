@@ -366,7 +366,7 @@ fn rejects_source_to_pool_all_label() {
     let f = GOLDEN.replace(r#""label": "1" }"#, r#""label": "all" }"#);
     match assert_rejected(&f) {
         EngineError::Validation(v) => assert!(
-            v.iter().any(|m| m.contains("only valid for pool-to-drain")),
+            v.iter().any(|m| m.contains("only valid for pull")),
             "got: {v:?}"
         ),
         other => panic!("expected a validation error, got: {other}"),
@@ -396,16 +396,71 @@ fn rejects_multiple_outbound_pool_to_drain_connections() {
 }
 
 #[test]
-fn rejects_origin_that_is_not_a_source() {
-    // Point originId at the pool, producing an unsupported pool-to-pool pair.
+fn rejects_pool_to_pool_self_loop() {
+    // Point originId at the pool in the two-node golden, producing a pool
+    // self-loop. Non-self pool-to-pool pulls are valid.
     let f = GOLDEN.replace(r#""originId": "src""#, r#""originId": "pool""#);
     match assert_rejected(&f) {
         EngineError::Validation(v) => {
-            assert!(
-                v.iter().any(|m| m.contains("not supported in M1")),
-                "got: {v:?}"
-            );
+            assert!(v.iter().any(|m| m.contains("self-loop")), "got: {v:?}");
         }
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn loads_pool_to_pool_pull() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "a", "type": "pool", "showInChart": true, "resources": { "default": 3 } },
+        { "id": "b", "type": "pool", "showInChart": true, "resources": { "default": 0 }, "capacity": 5 }
+      ],
+      "connections": [
+        { "id": "pull", "kind": "resource", "originId": "a", "targetId": "b", "label": "all" }
+      ]
+    }"#;
+    let d = load(diagram).expect("pool-to-pool pull with all label loads");
+    assert_eq!(d.connections[0].label, "all");
+}
+
+#[test]
+fn rejects_initial_over_capacity() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 4 }, "capacity": 3 }
+      ],
+      "connections": []
+    }"#;
+    match assert_rejected(diagram) {
+        EngineError::Validation(v) => assert!(
+            v.iter().any(|m| m.contains("exceeds capacity")),
+            "got: {v:?}"
+        ),
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn rejects_second_inbound_to_capacity_pool() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "a", "type": "pool", "resources": { "default": 3 } },
+        { "id": "b", "type": "pool", "showInChart": true, "resources": { "default": 0 }, "capacity": 5 }
+      ],
+      "connections": [
+        { "id": "fill", "kind": "resource", "originId": "src", "targetId": "b", "label": "1" },
+        { "id": "pull", "kind": "resource", "originId": "a", "targetId": "b", "label": "1" }
+      ]
+    }"#;
+    match assert_rejected(diagram) {
+        EngineError::Validation(v) => assert!(
+            v.iter().any(|m| m.contains("inbound resource connections")),
+            "got: {v:?}"
+        ),
         other => panic!("expected a validation error, got: {other}"),
     }
 }

@@ -16,9 +16,9 @@
 //! - **Each executed step `t` in `1..=steps`** runs the two-phase cycle:
 //!   *snapshot* the current node values (reads come from this snapshot), resolve
 //!   eligibility (automatic sources and drains fire), *stage* each source's
-//!   emitted units onto its target pool and each drain pull out of its source
-//!   pool (writes are staged, never observed mid-step), *commit* the staged
-//!   deltas, then *record* each `showInChart` node's committed value.
+//!   accepted units onto its target pool and each pull out of its origin pool
+//!   (writes are staged, never observed mid-step), *commit* the staged deltas,
+//!   then *record* each `showInChart` node's committed value.
 //!
 //! A recorded series therefore has exactly `steps + 1` entries (indices
 //! `0..=steps`). M1 has no randomness, so the output is identical for any
@@ -31,7 +31,7 @@ use serde::Deserialize;
 use crate::env::SnapshotEnv;
 use crate::error::EngineError;
 use crate::flow::resolve_flow_rate;
-use crate::model::Diagram;
+use crate::model::{Diagram, OverflowAction};
 use crate::nodes::NodeState;
 use crate::result::{RunRecorder, RunResult};
 use crate::rng::SeededRng;
@@ -57,7 +57,7 @@ pub struct RunParams {
 /// Play a run over a validated diagram, producing its per-charted-node series.
 ///
 /// `diagram` is assumed already validated (e.g. by [`crate::load`]): each
-/// connection is either `source -> pool` or `pool -> drain`.
+/// connection is `source -> pool`, `pool -> pool`, or `pool -> drain`.
 /// Returns [`EngineError::Validation`] if `mode` is not `"quick"`, or
 /// [`EngineError::Flow`] if a flow-rate label cannot be resolved.
 pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineError> {
@@ -116,35 +116,65 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
         let env = SnapshotEnv::new(&snapshot);
 
         // Eligibility + stage. Source origins push into pools; pool origins are
-        // pull requests from drains and stage outbound on the origin pool. All
-        // pull availability is read from `snapshot`, never from staged writes.
+        // pull requests from drains or target pools. Availability and free
+        // capacity are read from `snapshot`, never from staged writes.
         for conn in &diagram.connections {
             let rate = resolve_flow_rate(&conn.label, &env, &mut rng)?;
             match node_states.get(conn.origin_id.as_str()) {
                 Some(NodeState::Source(s)) => {
-                    let units = match rate {
+                    let requested = match rate {
                         FlowRate::Fixed(rate) => s.emit(u64::try_from(rate).unwrap_or(0)),
                         FlowRate::All => 0,
                         _ => 0,
                     };
+                    let units =
+                        requested.min(free_space(&node_states, &snapshot, conn.target_id.as_str()));
                     if let Some(NodeState::Pool(p)) = node_states.get_mut(conn.target_id.as_str()) {
                         p.stage_inbound(units);
                     }
                 }
                 Some(NodeState::Pool(_)) => {
                     let available = snapshot.get(conn.origin_id.as_str()).copied().unwrap_or(0);
-                    let units = match rate {
+                    let requested = match rate {
                         FlowRate::Fixed(rate) => u64::try_from(rate).unwrap_or(0).min(available),
                         FlowRate::All => available,
                         _ => 0,
                     };
-                    if let Some(NodeState::Pool(p)) = node_states.get_mut(conn.origin_id.as_str()) {
-                        p.stage_outbound(units);
+                    match node_states.get(conn.target_id.as_str()) {
+                        Some(NodeState::Drain(_)) => {
+                            if let Some(NodeState::Pool(origin)) =
+                                node_states.get_mut(conn.origin_id.as_str())
+                            {
+                                origin.stage_outbound(requested);
+                            }
+                        }
+                        Some(NodeState::Pool(target_state)) => {
+                            let accepted = requested.min(free_space_for_pool(
+                                target_state,
+                                &snapshot,
+                                conn.target_id.as_str(),
+                            ));
+                            let origin_loss = match target_state.overflow_action() {
+                                Some(OverflowAction::Drain) => requested,
+                                Some(OverflowAction::Block) | None => accepted,
+                            };
+                            if let Some(NodeState::Pool(origin)) =
+                                node_states.get_mut(conn.origin_id.as_str())
+                            {
+                                origin.stage_outbound(origin_loss);
+                            }
+                            if let Some(NodeState::Pool(target)) =
+                                node_states.get_mut(conn.target_id.as_str())
+                            {
+                                target.stage_inbound(accepted);
+                            }
+                        }
+                        Some(NodeState::Source(_)) | None => {}
                     }
                 }
-                // A validated diagram always has source->pool or pool->drain
-                // endpoints. Missing/drain origins are reachable only on
-                // hand-constructed unvalidated input and stage nothing.
+                // A validated diagram always has supported endpoints.
+                // Missing/drain origins are reachable only on hand-constructed
+                // unvalidated input and stage nothing.
                 Some(NodeState::Drain(_)) | None => {}
             }
         }
@@ -163,6 +193,28 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
     }
 
     Ok(recorder.finish())
+}
+
+fn free_space(
+    states: &BTreeMap<String, NodeState>,
+    snapshot: &BTreeMap<String, u64>,
+    pool_id: &str,
+) -> u64 {
+    match states.get(pool_id) {
+        Some(NodeState::Pool(pool)) => free_space_for_pool(pool, snapshot, pool_id),
+        _ => 0,
+    }
+}
+
+fn free_space_for_pool(
+    pool: &crate::nodes::PoolState,
+    snapshot: &BTreeMap<String, u64>,
+    pool_id: &str,
+) -> u64 {
+    match pool.capacity() {
+        Some(capacity) => capacity.saturating_sub(snapshot.get(pool_id).copied().unwrap_or(0)),
+        None => u64::MAX,
+    }
 }
 
 /// The current value of a charted node. Charted nodes are always pools in M1
@@ -184,6 +236,7 @@ fn charted_value(states: &BTreeMap<String, NodeState>, id: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::load;
     use crate::model::{Node, PoolNode, Resources};
 
     /// Regression for the duplicate-node-id case: even if a malformed diagram
@@ -203,12 +256,16 @@ mod tests {
                     label: None,
                     show_in_chart: true,
                     resources: Resources { default: 0 },
+                    capacity: None,
+                    overflow_action: None,
                 }),
                 Node::Pool(PoolNode {
                     id: "p".to_string(),
                     label: None,
                     show_in_chart: true,
                     resources: Resources { default: 5 },
+                    capacity: None,
+                    overflow_action: None,
                 }),
             ],
             connections: vec![],
@@ -234,5 +291,91 @@ mod tests {
             4,
             "series length must be steps+1, not a multiple of it"
         );
+    }
+
+    fn params(steps: u64) -> RunParams {
+        RunParams {
+            mode: "quick".to_string(),
+            seed: 0,
+            steps,
+        }
+    }
+
+    #[test]
+    fn pool_to_pool_transfer_stalls_when_origin_is_empty() {
+        let diagram = load(
+            r#"{
+              "version": 1,
+              "nodes": [
+                { "id": "a", "type": "pool", "showInChart": true, "resources": { "default": 2 } },
+                { "id": "b", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+              ],
+              "connections": [
+                { "id": "pull", "kind": "resource", "originId": "a", "targetId": "b", "label": "1" }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        let result = run(&diagram, params(3)).unwrap();
+        assert_eq!(result.series()["a"], vec![2, 1, 0, 0]);
+        assert_eq!(result.series()["b"], vec![0, 1, 2, 2]);
+    }
+
+    #[test]
+    fn source_push_is_clamped_to_target_capacity() {
+        let diagram = load(
+            r#"{
+              "version": 1,
+              "nodes": [
+                { "id": "src", "type": "source", "activationMode": "automatic" },
+                { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 }, "capacity": 3 }
+              ],
+              "connections": [
+                { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        let result = run(&diagram, params(3)).unwrap();
+        assert_eq!(result.series()["pool"], vec![0, 2, 3, 3]);
+    }
+
+    #[test]
+    fn block_and_drain_overflow_differ_only_in_origin_loss() {
+        let block = load(
+            r#"{
+              "version": 1,
+              "nodes": [
+                { "id": "a", "type": "pool", "showInChart": true, "resources": { "default": 5 } },
+                { "id": "b", "type": "pool", "showInChart": true, "resources": { "default": 0 }, "capacity": 3, "overflowAction": "block" }
+              ],
+              "connections": [
+                { "id": "pull", "kind": "resource", "originId": "a", "targetId": "b", "label": "5" }
+              ]
+            }"#,
+        )
+        .unwrap();
+        let drain = load(
+            r#"{
+              "version": 1,
+              "nodes": [
+                { "id": "a", "type": "pool", "showInChart": true, "resources": { "default": 5 } },
+                { "id": "b", "type": "pool", "showInChart": true, "resources": { "default": 0 }, "capacity": 3, "overflowAction": "drain" }
+              ],
+              "connections": [
+                { "id": "pull", "kind": "resource", "originId": "a", "targetId": "b", "label": "5" }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        let block_result = run(&block, params(1)).unwrap();
+        let drain_result = run(&drain, params(1)).unwrap();
+        assert_eq!(block_result.series()["a"], vec![5, 2]);
+        assert_eq!(drain_result.series()["a"], vec![5, 0]);
+        assert_eq!(block_result.series()["b"], vec![0, 3]);
+        assert_eq!(drain_result.series()["b"], vec![0, 3]);
     }
 }

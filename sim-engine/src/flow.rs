@@ -21,7 +21,7 @@ use crate::error::EngineError;
 ///
 /// `FlowRate::Fixed(n)` carries the integer rate the step loop emits or pulls
 /// per executed step. `FlowRate::All` is endpoint-sensitive: validation rejects
-/// it for source-to-pool pushes, and pool-to-drain pulls turn it into the source
+/// it for source-to-pool pushes, and pull connections turn it into the origin
 /// pool's full start-of-step snapshot value. `env` and `rng` are forwarded
 /// verbatim to sim-expression; M1 reads neither.
 ///

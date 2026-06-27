@@ -19,8 +19,8 @@
 //! * **Pool** — holds non-negative integer resources keyed by the implicit
 //!   `"default"` color. Its value is the sum of those per-color counts (just the
 //!   `default` count in M1). At commit it gains staged inbound and loses staged
-//!   outbound pulls. There is no capacity limit in M1, so inbound is never
-//!   clamped.
+//!   outbound pulls, defensively clamping capacity-limited pools to their
+//!   configured maximum.
 //!
 //! ## Two-phase discipline
 //!
@@ -32,7 +32,7 @@
 //! until commit, so all stage computations within a step see consistent
 //! pre-step values regardless of order.
 
-use crate::model::Node;
+use crate::model::{Node, OverflowAction};
 
 /// Runtime state of a single node during a run.
 ///
@@ -54,7 +54,11 @@ impl NodeState {
     pub fn from_model(node: &Node) -> Self {
         match node {
             Node::Source(_) => NodeState::Source(SourceState::new()),
-            Node::Pool(p) => NodeState::Pool(PoolState::new(p.resources.default)),
+            Node::Pool(p) => NodeState::Pool(PoolState::new(
+                p.resources.default,
+                p.capacity,
+                p.overflow_action,
+            )),
             Node::Drain(_) => NodeState::Drain(DrainState::new()),
         }
     }
@@ -111,6 +115,10 @@ impl DrainState {
 pub struct PoolState {
     /// Current held count for the implicit `"default"` color.
     default: u64,
+    /// Optional maximum held count.
+    capacity: Option<u64>,
+    /// Capacity overflow behavior. Present only when `capacity` is present.
+    overflow_action: Option<OverflowAction>,
     /// Inbound units received this step, applied (and cleared) at commit.
     staged_inbound: u64,
     /// Outbound units pulled by drains this step, applied (and cleared) at commit.
@@ -119,9 +127,15 @@ pub struct PoolState {
 
 impl PoolState {
     /// Create a pool's runtime state starting at `initial` held units.
-    pub fn new(initial: u64) -> Self {
+    pub fn new(
+        initial: u64,
+        capacity: Option<u64>,
+        overflow_action: Option<OverflowAction>,
+    ) -> Self {
         PoolState {
             default: initial,
+            capacity,
+            overflow_action: capacity.map(|_| overflow_action.unwrap_or(OverflowAction::Block)),
             staged_inbound: 0,
             staged_outbound: 0,
         }
@@ -134,15 +148,24 @@ impl PoolState {
         self.default
     }
 
+    /// The pool's capacity, if limited.
+    pub fn capacity(&self) -> Option<u64> {
+        self.capacity
+    }
+
+    /// Overflow behavior for a capacity-limited pool.
+    pub fn overflow_action(&self) -> Option<OverflowAction> {
+        self.overflow_action
+    }
+
     /// Stage `units` of inbound resource for this step (the source's emission).
     ///
     /// Accumulates so multiple inbound deliveries within a step sum to the net
     /// inbound; because addition of non-negative units is commutative, the
     /// accumulated total is independent of the order the engine stages emissions.
     /// Does not change [`value`](PoolState::value) until [`commit`](PoolState::commit). The add
-    /// saturates rather than panicking on overflow; this is not an M1 "capacity
-    /// clamp" (capacity is out of scope) but plain `u64` overflow safety,
-    /// unreachable for realistic M1 runs.
+    /// saturates rather than panicking on overflow; capacity acceptance is
+    /// pre-clamped by the engine before staging.
     pub fn stage_inbound(&mut self, units: u64) {
         self.staged_inbound = self.staged_inbound.saturating_add(units);
     }
@@ -158,15 +181,19 @@ impl PoolState {
     /// Apply the staged net delta this step to the held count and clear staging.
     ///
     /// After commit the pool's value is `held + inbound - outbound`, floored at
-    /// zero defensively. Under the M1 one-outbound-drain rule, outbound is
-    /// computed as `min(rate, snapshot)` and cannot exceed the held value for a
-    /// validated diagram, but the floor keeps hand-constructed future contention
-    /// from underflowing.
+    /// zero defensively and capped at `capacity` defensively. The engine
+    /// pre-clamps inbound acceptance and computes outbound from the start-step
+    /// snapshot for validated diagrams; these guards keep hand-constructed
+    /// states from underflowing or exceeding capacity.
     pub fn commit(&mut self) {
-        self.default = self
+        let committed = self
             .default
             .saturating_add(self.staged_inbound)
             .saturating_sub(self.staged_outbound);
+        self.default = match self.capacity {
+            Some(capacity) => committed.min(capacity),
+            None => committed,
+        };
         self.staged_inbound = 0;
         self.staged_outbound = 0;
     }
@@ -179,9 +206,9 @@ mod tests {
 
     #[test]
     fn pool_starts_at_initial_and_reads_default_count() {
-        let p = PoolState::new(0);
+        let p = PoolState::new(0, None, None);
         assert_eq!(p.value(), 0);
-        let p = PoolState::new(7);
+        let p = PoolState::new(7, None, None);
         assert_eq!(p.value(), 7);
     }
 
@@ -198,7 +225,7 @@ mod tests {
         // The acceptance case: a source staged against a pool, committed once,
         // raises the pool by r.
         let source = SourceState::new();
-        let mut pool = PoolState::new(0);
+        let mut pool = PoolState::new(0, None, None);
         let r = 1;
         pool.stage_inbound(source.emit(r));
         // Two-phase: value is unchanged until commit.
@@ -209,7 +236,7 @@ mod tests {
 
     #[test]
     fn staging_does_not_change_value_until_commit() {
-        let mut pool = PoolState::new(5);
+        let mut pool = PoolState::new(5, None, None);
         pool.stage_inbound(3);
         assert_eq!(
             pool.value(),
@@ -222,7 +249,7 @@ mod tests {
 
     #[test]
     fn multiple_stages_accumulate_net_inbound() {
-        let mut pool = PoolState::new(0);
+        let mut pool = PoolState::new(0, None, None);
         pool.stage_inbound(2);
         pool.stage_inbound(3);
         pool.commit();
@@ -231,7 +258,7 @@ mod tests {
 
     #[test]
     fn stage_outbound_subtracts_at_commit_only() {
-        let mut pool = PoolState::new(5);
+        let mut pool = PoolState::new(5, None, None);
         pool.stage_outbound(3);
         assert_eq!(pool.value(), 5);
         pool.commit();
@@ -240,7 +267,7 @@ mod tests {
 
     #[test]
     fn inbound_and_outbound_commit_as_net_delta() {
-        let mut pool = PoolState::new(5);
+        let mut pool = PoolState::new(5, None, None);
         pool.stage_inbound(2);
         pool.stage_outbound(4);
         pool.commit();
@@ -249,7 +276,7 @@ mod tests {
 
     #[test]
     fn outbound_commit_floors_at_zero_defensively() {
-        let mut pool = PoolState::new(2);
+        let mut pool = PoolState::new(2, None, None);
         pool.stage_outbound(5);
         pool.commit();
         assert_eq!(pool.value(), 0);
@@ -257,7 +284,7 @@ mod tests {
 
     #[test]
     fn commit_clears_staging_so_idle_step_is_a_noop() {
-        let mut pool = PoolState::new(4);
+        let mut pool = PoolState::new(4, None, None);
         pool.stage_inbound(1);
         pool.commit();
         assert_eq!(pool.value(), 5);
@@ -270,7 +297,7 @@ mod tests {
     fn tap_and_bucket_five_steps_yields_series_baseline_plus_one_per_step() {
         // Drive the M1 single-source topology by hand to confirm the node
         // behaviours compose into the golden [0,1,2,3,4,5] series.
-        let mut pool = PoolState::new(0);
+        let mut pool = PoolState::new(0, None, None);
         let source = SourceState::new();
         let rate = 1;
 
@@ -288,7 +315,7 @@ mod tests {
         // Generalize beyond tap & bucket: pool starts at 2, rate 3, four steps.
         // Implementing the rule (not curve-fitting [0,1,2,3,4,5]) gives
         // 2, 5, 8, 11, 14.
-        let mut pool = PoolState::new(2);
+        let mut pool = PoolState::new(2, None, None);
         let source = SourceState::new();
         let rate = 3;
 
@@ -305,7 +332,7 @@ mod tests {
     fn stage_inbound_saturates_instead_of_overflowing() {
         // Overflow safety (not an M1 capacity clamp): staging past u64::MAX
         // saturates rather than panicking in debug builds.
-        let mut pool = PoolState::new(u64::MAX - 1);
+        let mut pool = PoolState::new(u64::MAX - 1, None, None);
         pool.stage_inbound(10);
         pool.commit();
         assert_eq!(pool.value(), u64::MAX);
@@ -318,7 +345,7 @@ mod tests {
               "version": 1,
               "nodes": [
                 { "id": "src", "type": "source", "activationMode": "automatic" },
-                { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 4 } }
+                { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 4 }, "capacity": 9, "overflowAction": "drain" }
               ],
               "connections": [
                 { "id": "c1", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" }
@@ -336,9 +363,26 @@ mod tests {
                 NodeState::Pool(p) => {
                     assert!(node.is_pool());
                     assert_eq!(p.value(), 4);
+                    assert_eq!(p.capacity(), Some(9));
+                    assert_eq!(p.overflow_action(), Some(OverflowAction::Drain));
                 }
                 NodeState::Drain(_) => assert!(node.is_drain()),
             }
         }
+    }
+
+    #[test]
+    fn capacity_pool_defaults_to_block_overflow() {
+        let pool = PoolState::new(0, Some(3), None);
+        assert_eq!(pool.capacity(), Some(3));
+        assert_eq!(pool.overflow_action(), Some(OverflowAction::Block));
+    }
+
+    #[test]
+    fn commit_clamps_to_capacity_defensively() {
+        let mut pool = PoolState::new(2, Some(3), None);
+        pool.stage_inbound(5);
+        pool.commit();
+        assert_eq!(pool.value(), 3);
     }
 }

@@ -11,9 +11,11 @@
 //!    node and connection ids are unique — JSON Schema cannot express
 //!    cross-element uniqueness.
 //! 3. [`check_endpoints`] enforces the M1 referential constraints that pure JSON
-//!    Schema cannot express: every connection is either `source -> pool` or
-//!    `pool -> drain`, `"all"` is valid only on `pool -> drain`, and each pool
-//!    has at most one outbound drain connection.
+//!    Schema cannot express: every connection is `source -> pool`, `pool -> pool`,
+//!    or `pool -> drain`, `"all"` is valid only on pulls, self-loops are
+//!    rejected, capacity pools start below capacity, capacity pools have at most
+//!    one inbound resource connection, and each pool has at most one outbound
+//!    pull connection.
 //!
 //! ## Vendored schema
 //!
@@ -58,15 +60,31 @@ pub fn validate_schema(diagram: &Value) -> Result<(), EngineError> {
     }
 }
 
-/// Enforce the M1 endpoint constraints: each connection must be either
-/// `source -> pool` or `pool -> drain`; `"all"` is valid only for the drain
-/// pull case; and each pool can have at most one outbound drain connection.
+/// Enforce the M1 endpoint constraints: each connection must be `source -> pool`,
+/// `pool -> pool`, or `pool -> drain`; `"all"` is valid only for pull
+/// connections; self-loops are rejected; capacity pools must start within
+/// capacity and have at most one inbound resource connection; and each pool can
+/// have at most one outbound pull connection.
 ///
 /// Collects every violation (rather than failing on the first) so a malformed
 /// diagram reports all its endpoint problems at once.
 pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
     let mut violations = Vec::new();
-    let mut pool_to_drain_outbound = BTreeMap::<&str, usize>::new();
+    let mut outbound_pulls = BTreeMap::<&str, usize>::new();
+    let mut capacity_pool_inbound = BTreeMap::<&str, usize>::new();
+
+    for node in &diagram.nodes {
+        if let crate::model::Node::Pool(pool) = node {
+            if let Some(capacity) = pool.capacity {
+                if pool.resources.default > capacity {
+                    violations.push(format!(
+                        "pool '{}': initial resources.default {} exceeds capacity {}",
+                        pool.id, pool.resources.default, capacity
+                    ));
+                }
+            }
+        }
+    }
 
     for c in &diagram.connections {
         let origin = diagram.nodes.iter().find(|n| n.id() == c.origin_id);
@@ -81,18 +99,33 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                 "connection {}: targetId '{}' references no node",
                 c.id, c.target_id
             )),
+            (Some(_), Some(_)) if c.origin_id == c.target_id => violations.push(format!(
+                "connection {}: self-loop '{}' -> '{}' is not supported in M1",
+                c.id, c.origin_id, c.target_id
+            )),
             (Some(origin), Some(target)) if origin.is_source() && target.is_pool() => {
                 if c.label == "all" {
                     violations.push(format!(
-                        "connection {}: label \"all\" is only valid for pool-to-drain",
+                        "connection {}: label \"all\" is only valid for pull connections",
                         c.id
                     ));
                 }
+                if target_capacity(diagram, c.target_id.as_str()).is_some() {
+                    *capacity_pool_inbound
+                        .entry(c.target_id.as_str())
+                        .or_default() += 1;
+                }
             }
             (Some(origin), Some(target)) if origin.is_pool() && target.is_drain() => {
-                *pool_to_drain_outbound
-                    .entry(c.origin_id.as_str())
-                    .or_default() += 1;
+                *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
+            }
+            (Some(origin), Some(target)) if origin.is_pool() && target.is_pool() => {
+                *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
+                if target_capacity(diagram, c.target_id.as_str()).is_some() {
+                    *capacity_pool_inbound
+                        .entry(c.target_id.as_str())
+                        .or_default() += 1;
+                }
             }
             (Some(_), Some(_)) => violations.push(format!(
                 "connection {}: endpoint pair '{} -> {}' is not supported in M1",
@@ -101,10 +134,18 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
         }
     }
 
-    for (pool_id, count) in pool_to_drain_outbound {
+    for (pool_id, count) in outbound_pulls {
         if count > 1 {
             violations.push(format!(
-                "pool '{pool_id}' has {count} outbound pool-to-drain resource connections; at most one is allowed"
+                "pool '{pool_id}' has {count} outbound pull resource connections; at most one is allowed"
+            ));
+        }
+    }
+
+    for (pool_id, count) in capacity_pool_inbound {
+        if count > 1 {
+            violations.push(format!(
+                "capacity pool '{pool_id}' has {count} inbound resource connections; at most one is allowed"
             ));
         }
     }
@@ -114,6 +155,13 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
     } else {
         Err(EngineError::Validation(violations))
     }
+}
+
+fn target_capacity(diagram: &Diagram, target_id: &str) -> Option<u64> {
+    diagram.nodes.iter().find_map(|node| match node {
+        crate::model::Node::Pool(pool) if pool.id == target_id => pool.capacity,
+        _ => None,
+    })
 }
 
 /// Enforce that every node id is unique.
@@ -216,6 +264,8 @@ mod tests {
             label: None,
             show_in_chart: false,
             resources: Resources { default: 0 },
+            capacity: None,
+            overflow_action: None,
         })
     }
 
@@ -325,9 +375,10 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_matrix_accepts_source_to_pool_and_pool_to_drain() {
+    fn endpoint_matrix_accepts_source_to_pool_pool_to_pool_and_pool_to_drain() {
         let d = endpoint_diagram(vec![
             endpoint_conn("fill", "src", "pool", "1"),
+            endpoint_conn("transfer", "other_pool", "pool", "all"),
             endpoint_conn("empty", "pool", "drain", "all"),
         ]);
         assert!(check_endpoints(&d).is_ok());
@@ -338,7 +389,6 @@ mod tests {
         for (origin, target) in [
             ("src", "drain"),
             ("drain", "pool"),
-            ("pool", "other_pool"),
             ("drain", "other_drain"),
             ("drain", "src"),
             ("pool", "src"),
@@ -360,7 +410,7 @@ mod tests {
         let d = endpoint_diagram(vec![endpoint_conn("fill", "src", "pool", "all")]);
         match check_endpoints(&d) {
             Err(EngineError::Validation(v)) => assert!(
-                v.iter().any(|m| m.contains("only valid for pool-to-drain")),
+                v.iter().any(|m| m.contains("only valid for pull")),
                 "got: {v:?}"
             ),
             other => panic!("expected Validation, got: {other:?}"),
@@ -368,15 +418,60 @@ mod tests {
     }
 
     #[test]
-    fn at_most_one_outbound_pool_to_drain_connection() {
+    fn at_most_one_outbound_pull_connection() {
         let d = endpoint_diagram(vec![
             endpoint_conn("empty_a", "pool", "drain", "1"),
-            endpoint_conn("empty_b", "pool", "other_drain", "1"),
+            endpoint_conn("empty_b", "pool", "other_pool", "1"),
         ]);
         match check_endpoints(&d) {
             Err(EngineError::Validation(v)) => {
                 assert!(v.iter().any(|m| m.contains("at most one")), "got: {v:?}")
             }
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn capacity_pool_rejects_second_inbound() {
+        let mut d = endpoint_diagram(vec![
+            endpoint_conn("fill", "src", "pool", "1"),
+            endpoint_conn("transfer", "other_pool", "pool", "1"),
+        ]);
+        if let Node::Pool(pool) = d.nodes.iter_mut().find(|n| n.id() == "pool").unwrap() {
+            pool.capacity = Some(3);
+        }
+        match check_endpoints(&d) {
+            Err(EngineError::Validation(v)) => {
+                assert!(v.iter().any(|m| m.contains("inbound")), "got: {v:?}")
+            }
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn self_loop_is_rejected_before_pair_acceptance() {
+        let d = endpoint_diagram(vec![endpoint_conn("loop", "pool", "pool", "1")]);
+        match check_endpoints(&d) {
+            Err(EngineError::Validation(v)) => {
+                assert!(v.iter().any(|m| m.contains("self-loop")), "got: {v:?}")
+            }
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn initial_over_capacity_is_rejected() {
+        let mut d = endpoint_diagram(vec![]);
+        if let Node::Pool(pool) = d.nodes.iter_mut().find(|n| n.id() == "pool").unwrap() {
+            pool.resources.default = 4;
+            pool.capacity = Some(3);
+        }
+        match check_endpoints(&d) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter()
+                    .any(|m| m.contains("initial resources.default 4 exceeds capacity 3")),
+                "got: {v:?}"
+            ),
             other => panic!("expected Validation, got: {other:?}"),
         }
     }

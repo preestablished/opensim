@@ -83,7 +83,8 @@ pub struct SourceNode {
     pub show_in_chart: Option<bool>,
 }
 
-/// A `pool` node. It holds `resources` and may be charted.
+/// A `pool` node. It holds `resources`, may be charted, and may declare a
+/// capacity plus overflow behavior.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PoolNode {
@@ -97,6 +98,17 @@ pub struct PoolNode {
     pub show_in_chart: bool,
     /// Initial held counts, keyed by color id. Closed object; `default` only.
     pub resources: Resources,
+    /// Optional maximum held count. Omitted means unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<u64>,
+    /// Overflow behavior for a capacity-limited pool. Omitted with `capacity`
+    /// means block.
+    #[serde(
+        rename = "overflowAction",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub overflow_action: Option<OverflowAction>,
 }
 
 /// A `drain` node. It is `automatic` and pull-in only; it carries no
@@ -141,6 +153,16 @@ pub enum ActivationMode {
     Automatic,
 }
 
+/// How a capacity-limited pool handles incoming units beyond free space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OverflowAction {
+    /// Refused units stay in the origin pool.
+    Block,
+    /// Refused units are removed from the origin pool and destroyed.
+    Drain,
+}
+
 /// A connection's kind. M1 has exactly one kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -149,8 +171,8 @@ pub enum ConnectionKind {
     Resource,
 }
 
-/// A resource connection. The M1 endpoint constraints (`origin_id` references a
-/// `source` to `pool` or `pool` to `drain`) are referential and enforced by
+/// A resource connection. The M1 endpoint constraints (`source -> pool`,
+/// `pool -> pool`, or `pool -> drain`) are referential and enforced by
 /// [`crate::validate`], not by the type system or the schema.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -243,9 +265,11 @@ pub fn load(json: &str) -> Result<Diagram, EngineError> {
 ///    source, and any unknown property).
 /// 2. **Typed deserialization** into [`Diagram`] (a second, independent guard).
 /// 3. **Referential** rules JSON Schema cannot express: node ids and connection
-///    ids are each unique, every connection is either `source -> pool` or
-///    `pool -> drain`, `"all"` is valid only on `pool -> drain`, and each pool
-///    has at most one outbound drain connection.
+///    ids are each unique, every connection is either `source -> pool`,
+///    `pool -> pool`, or `pool -> drain`, `"all"` is valid only on pulls, each
+///    pool has at most one outbound pull connection, capacity pools start at or
+///    below capacity, and capacity pools have at most one inbound resource
+///    connection.
 pub fn load_value(value: serde_json::Value) -> Result<Diagram, EngineError> {
     // Layer 1: JSON Schema validation (the primary structural gate).
     validate::validate_schema(&value)?;

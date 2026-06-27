@@ -70,6 +70,54 @@ const BATHTUB_DRAIN_ALL: &str = r#"{
   ]
 }"#;
 
+const POOL_TO_POOL_TRANSFER: &str = r#"{
+  "version": 1,
+  "name": "pool to pool transfer",
+  "nodes": [
+    { "id": "pool_a", "type": "pool", "label": "A", "showInChart": true, "resources": { "default": 7 } },
+    { "id": "pool_b", "type": "pool", "label": "B", "showInChart": true, "resources": { "default": 0 } }
+  ],
+  "connections": [
+    { "id": "pull", "kind": "resource", "originId": "pool_a", "targetId": "pool_b", "label": "1" }
+  ]
+}"#;
+
+const CAPACITY_BLOCK: &str = r#"{
+  "version": 1,
+  "name": "capacity block",
+  "nodes": [
+    { "id": "pool_a", "type": "pool", "label": "A", "showInChart": true, "resources": { "default": 10 } },
+    { "id": "pool_b", "type": "pool", "label": "B", "showInChart": true, "resources": { "default": 0 }, "capacity": 3, "overflowAction": "block" }
+  ],
+  "connections": [
+    { "id": "pull", "kind": "resource", "originId": "pool_a", "targetId": "pool_b", "label": "5" }
+  ]
+}"#;
+
+const CAPACITY_DRAIN: &str = r#"{
+  "version": 1,
+  "name": "capacity drain",
+  "nodes": [
+    { "id": "pool_a", "type": "pool", "label": "A", "showInChart": true, "resources": { "default": 10 } },
+    { "id": "pool_b", "type": "pool", "label": "B", "showInChart": true, "resources": { "default": 0 }, "capacity": 3, "overflowAction": "drain" }
+  ],
+  "connections": [
+    { "id": "pull", "kind": "resource", "originId": "pool_a", "targetId": "pool_b", "label": "5" }
+  ]
+}"#;
+
+const SOURCE_CAPACITY_SATURATION: &str = r#"{
+  "version": 1,
+  "name": "source capacity saturation",
+  "nodes": [
+    { "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" },
+    { "id": "pool", "type": "pool", "label": "Bucket", "showInChart": true, "resources": { "default": 0 }, "capacity": 5 }
+  ],
+  "connections": [
+    { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" }
+  ]
+}"#;
+
 fn params(mode: &str, seed: u64, steps: u64) -> RunParams {
     RunParams {
         mode: mode.to_string(),
@@ -115,6 +163,37 @@ fn all_drain_empties_prefilled_pool_without_source_feed() {
     let diagram = load(BATHTUB_DRAIN_ALL).unwrap();
     let result = run(&diagram, params("quick", 0, 2)).unwrap();
     assert_eq!(result.series()["pool"], vec![3, 0, 0]);
+}
+
+#[test]
+fn pool_to_pool_transfer_matches_sim_spec_golden() {
+    let diagram = load(POOL_TO_POOL_TRANSFER).unwrap();
+    let result = run(&diagram, params("quick", 0, 8)).unwrap();
+    assert_eq!(result.series()["pool_a"], vec![7, 6, 5, 4, 3, 2, 1, 0, 0]);
+    assert_eq!(result.series()["pool_b"], vec![0, 1, 2, 3, 4, 5, 6, 7, 7]);
+}
+
+#[test]
+fn capacity_block_matches_sim_spec_golden() {
+    let diagram = load(CAPACITY_BLOCK).unwrap();
+    let result = run(&diagram, params("quick", 0, 3)).unwrap();
+    assert_eq!(result.series()["pool_a"], vec![10, 7, 7, 7]);
+    assert_eq!(result.series()["pool_b"], vec![0, 3, 3, 3]);
+}
+
+#[test]
+fn capacity_drain_matches_sim_spec_golden() {
+    let diagram = load(CAPACITY_DRAIN).unwrap();
+    let result = run(&diagram, params("quick", 0, 3)).unwrap();
+    assert_eq!(result.series()["pool_a"], vec![10, 5, 0, 0]);
+    assert_eq!(result.series()["pool_b"], vec![0, 3, 3, 3]);
+}
+
+#[test]
+fn source_capacity_saturation_matches_sim_spec_golden() {
+    let diagram = load(SOURCE_CAPACITY_SATURATION).unwrap();
+    let result = run(&diagram, params("quick", 0, 5)).unwrap();
+    assert_eq!(result.series()["pool"], vec![0, 2, 4, 5, 5, 5]);
 }
 
 #[test]
