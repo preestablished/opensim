@@ -10,9 +10,10 @@
 //! 2. [`check_unique_node_ids`] / [`check_unique_connection_ids`] enforce that
 //!    node and connection ids are unique — JSON Schema cannot express
 //!    cross-element uniqueness.
-//! 3. [`check_endpoints`] enforces the M1 referential constraint that pure JSON
-//!    Schema cannot express: every connection's `originId` references an
-//!    existing `source` and its `targetId` an existing `pool`.
+//! 3. [`check_endpoints`] enforces the M1 referential constraints that pure JSON
+//!    Schema cannot express: every connection is either `source -> pool` or
+//!    `pool -> drain`, `"all"` is valid only on `pool -> drain`, and each pool
+//!    has at most one outbound drain connection.
 //!
 //! ## Vendored schema
 //!
@@ -24,7 +25,7 @@
 //! `$ref` in the schema is an internal `#/$defs` pointer, so validation is fully
 //! offline.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -57,36 +58,54 @@ pub fn validate_schema(diagram: &Value) -> Result<(), EngineError> {
     }
 }
 
-/// Enforce the M1 endpoint constraints: each connection's `originId` must
-/// reference an existing `source` and its `targetId` an existing `pool`.
+/// Enforce the M1 endpoint constraints: each connection must be either
+/// `source -> pool` or `pool -> drain`; `"all"` is valid only for the drain
+/// pull case; and each pool can have at most one outbound drain connection.
 ///
 /// Collects every violation (rather than failing on the first) so a malformed
 /// diagram reports all its endpoint problems at once.
 pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
     let mut violations = Vec::new();
+    let mut pool_to_drain_outbound = BTreeMap::<&str, usize>::new();
 
     for c in &diagram.connections {
-        match diagram.nodes.iter().find(|n| n.id() == c.origin_id) {
-            None => violations.push(format!(
+        let origin = diagram.nodes.iter().find(|n| n.id() == c.origin_id);
+        let target = diagram.nodes.iter().find(|n| n.id() == c.target_id);
+
+        match (origin, target) {
+            (None, _) => violations.push(format!(
                 "connection {}: originId '{}' references no node",
                 c.id, c.origin_id
             )),
-            Some(n) if !n.is_source() => violations.push(format!(
-                "connection {}: originId '{}' must reference a source",
-                c.id, c.origin_id
-            )),
-            Some(_) => {}
-        }
-        match diagram.nodes.iter().find(|n| n.id() == c.target_id) {
-            None => violations.push(format!(
+            (_, None) => violations.push(format!(
                 "connection {}: targetId '{}' references no node",
                 c.id, c.target_id
             )),
-            Some(n) if !n.is_pool() => violations.push(format!(
-                "connection {}: targetId '{}' must reference a pool",
-                c.id, c.target_id
+            (Some(origin), Some(target)) if origin.is_source() && target.is_pool() => {
+                if c.label == "all" {
+                    violations.push(format!(
+                        "connection {}: label \"all\" is only valid for pool-to-drain",
+                        c.id
+                    ));
+                }
+            }
+            (Some(origin), Some(target)) if origin.is_pool() && target.is_drain() => {
+                *pool_to_drain_outbound
+                    .entry(c.origin_id.as_str())
+                    .or_default() += 1;
+            }
+            (Some(_), Some(_)) => violations.push(format!(
+                "connection {}: endpoint pair '{} -> {}' is not supported in M1",
+                c.id, c.origin_id, c.target_id
             )),
-            Some(_) => {}
+        }
+    }
+
+    for (pool_id, count) in pool_to_drain_outbound {
+        if count > 1 {
+            violations.push(format!(
+                "pool '{pool_id}' has {count} outbound pool-to-drain resource connections; at most one is allowed"
+            ));
         }
     }
 
@@ -157,7 +176,10 @@ pub fn check_unique_connection_ids(diagram: &Diagram) -> Result<(), EngineError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Connection, ConnectionKind, Node, PoolNode, Resources, SourceNode};
+    use crate::model::{
+        ActivationMode, Connection, ConnectionKind, DrainNode, Node, PoolNode, Resources,
+        SourceNode,
+    };
 
     fn conn(id: &str) -> Connection {
         Connection {
@@ -183,7 +205,7 @@ mod tests {
         Node::Source(SourceNode {
             id: id.to_string(),
             label: None,
-            activation_mode: crate::model::ActivationMode::Automatic,
+            activation_mode: ActivationMode::Automatic,
             show_in_chart: None,
         })
     }
@@ -197,6 +219,25 @@ mod tests {
         })
     }
 
+    fn drain(id: &str) -> Node {
+        Node::Drain(DrainNode {
+            id: id.to_string(),
+            label: None,
+            activation_mode: ActivationMode::Automatic,
+            show_in_chart: None,
+        })
+    }
+
+    fn endpoint_conn(id: &str, origin_id: &str, target_id: &str, label: &str) -> Connection {
+        Connection {
+            id: id.to_string(),
+            kind: ConnectionKind::Resource,
+            origin_id: origin_id.to_string(),
+            target_id: target_id.to_string(),
+            label: label.to_string(),
+        }
+    }
+
     fn diagram(nodes: Vec<Node>) -> Diagram {
         Diagram {
             version: 1,
@@ -204,6 +245,22 @@ mod tests {
             name: None,
             nodes,
             connections: Vec::new(),
+        }
+    }
+
+    fn endpoint_diagram(connections: Vec<Connection>) -> Diagram {
+        Diagram {
+            version: 1,
+            id: None,
+            name: None,
+            nodes: vec![
+                source("src"),
+                pool("pool"),
+                pool("other_pool"),
+                drain("drain"),
+                drain("other_drain"),
+            ],
+            connections,
         }
     }
 
@@ -263,6 +320,63 @@ mod tests {
         let d = diagram(vec![pool("a"), pool("a"), pool("b"), pool("b"), pool("c")]);
         match check_unique_node_ids(&d) {
             Err(EngineError::Validation(v)) => assert_eq!(v.len(), 2, "a and b: {v:?}"),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn endpoint_matrix_accepts_source_to_pool_and_pool_to_drain() {
+        let d = endpoint_diagram(vec![
+            endpoint_conn("fill", "src", "pool", "1"),
+            endpoint_conn("empty", "pool", "drain", "all"),
+        ]);
+        assert!(check_endpoints(&d).is_ok());
+    }
+
+    #[test]
+    fn endpoint_matrix_rejects_unsupported_pairs() {
+        for (origin, target) in [
+            ("src", "drain"),
+            ("drain", "pool"),
+            ("pool", "other_pool"),
+            ("drain", "other_drain"),
+            ("drain", "src"),
+            ("pool", "src"),
+            ("src", "src"),
+        ] {
+            let d = endpoint_diagram(vec![endpoint_conn("bad", origin, target, "1")]);
+            match check_endpoints(&d) {
+                Err(EngineError::Validation(v)) => assert!(
+                    v.iter().any(|m| m.contains("not supported in M1")),
+                    "{origin}->{target} got: {v:?}"
+                ),
+                other => panic!("expected Validation for {origin}->{target}, got: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn source_to_pool_all_label_is_rejected() {
+        let d = endpoint_diagram(vec![endpoint_conn("fill", "src", "pool", "all")]);
+        match check_endpoints(&d) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter().any(|m| m.contains("only valid for pool-to-drain")),
+                "got: {v:?}"
+            ),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn at_most_one_outbound_pool_to_drain_connection() {
+        let d = endpoint_diagram(vec![
+            endpoint_conn("empty_a", "pool", "drain", "1"),
+            endpoint_conn("empty_b", "pool", "other_drain", "1"),
+        ]);
+        match check_endpoints(&d) {
+            Err(EngineError::Validation(v)) => {
+                assert!(v.iter().any(|m| m.contains("at most one")), "got: {v:?}")
+            }
             other => panic!("expected Validation, got: {other:?}"),
         }
     }

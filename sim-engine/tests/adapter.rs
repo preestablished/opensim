@@ -28,6 +28,23 @@ const GOLDEN_INPUT: &str = r#"{
   "run": { "mode": "quick", "seed": 0, "steps": 5 }
 }"#;
 
+const BATHTUB_INPUT: &str = r#"{
+  "diagram": {
+    "version": 1,
+    "name": "bathtub growth",
+    "nodes": [
+      { "id": "src", "type": "source", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "drain", "type": "drain", "activationMode": "automatic" }
+    ],
+    "connections": [
+      { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" },
+      { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "1" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 5 }
+}"#;
+
 struct AdapterRun {
     stdout: String,
     stderr: String,
@@ -105,6 +122,17 @@ fn non_golden_valid_run_round_trips() {
 }
 
 #[test]
+fn bathtub_run_round_trips() {
+    let run = run_adapter(BATHTUB_INPUT);
+    assert!(run.success, "expected exit 0, got {:?}", run.exit_code);
+    let value: serde_json::Value = serde_json::from_str(&run.stdout).expect("valid JSON");
+    assert_eq!(
+        value,
+        serde_json::json!({ "series": { "pool": [0, 2, 3, 4, 5, 6] } })
+    );
+}
+
+#[test]
 fn malformed_json_exits_non_zero_with_empty_stdout() {
     let run = run_adapter("{ this is not json");
     assert!(!run.success, "malformed input must fail");
@@ -120,7 +148,7 @@ fn malformed_json_exits_non_zero_with_empty_stdout() {
 #[test]
 fn schema_invalid_diagram_exits_non_zero_with_empty_stdout() {
     // Unknown node type -> schema rejection inside load_value.
-    let bad = GOLDEN_INPUT.replace(r#""type": "source""#, r#""type": "drain""#);
+    let bad = GOLDEN_INPUT.replace(r#""type": "source""#, r#""type": "widget""#);
     let run = run_adapter(&bad);
     assert!(!run.success, "schema-invalid diagram must fail");
     assert_eq!(run.exit_code, Some(1));

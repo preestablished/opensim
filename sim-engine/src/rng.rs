@@ -1,8 +1,8 @@
 //! The run's deterministic, seeded pseudo-random number generator.
 //!
 //! [`SeededRng`] implements the frozen [`sim_expression::Rng`] trait
-//! (`next_u64`). M1's only label form is a fixed integer literal, which draws no
-//! randomness, so this generator is never consumed at runtime in M1 — it is
+//! (`next_u64`). M1's fixed-integer and `"all"` label forms draw no randomness,
+//! so this generator is never consumed by the current label grammar — it is
 //! scaffolded now so randomness-bearing label forms in later milestones slot in
 //! without an API change, and so the "single seedable PRNG per run, reset at the
 //! start of each run" determinism rule has a concrete home.

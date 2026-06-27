@@ -1,6 +1,6 @@
-//! Runtime node behaviours for the M1 node set (an automatic `source` and a
-//! `pool`), expressed as the two-phase snapshot / stage / commit operations the
-//! step loop drives.
+//! Runtime node behaviours for the M1 node set (automatic `source` and `drain`
+//! nodes plus a `pool`), expressed as the two-phase snapshot / stage / commit
+//! operations the step loop drives.
 //!
 //! These types hold the *runtime* state of a node during a run, distinct from
 //! the static [`crate::model`] definitions parsed from JSON. Keeping node state
@@ -14,17 +14,20 @@
 //!   depletes and never stalls, emitting exactly the resolved flow rate `r`
 //!   units into its target during the stage phase. A source therefore carries
 //!   no held state.
+//! * **Drain** — `activationMode: automatic`, so it pulls every executed step.
+//!   It is *pull-in only* and destroys pulled units, carrying no held state.
 //! * **Pool** — holds non-negative integer resources keyed by the implicit
 //!   `"default"` color. Its value is the sum of those per-color counts (just the
-//!   `default` count in M1). A pool never fires and pushes nothing; at commit it
-//!   gains the net inbound delivered to it during the step. There is no capacity
-//!   limit in M1, so inbound is never clamped.
+//!   `default` count in M1). At commit it gains staged inbound and loses staged
+//!   outbound pulls. There is no capacity limit in M1, so inbound is never
+//!   clamped.
 //!
 //! ## Two-phase discipline
 //!
 //! Within a step the engine: reads pre-step values (snapshot, [`PoolState::value`]),
 //! routes each source's emission into its target ([`SourceState::emit`] →
-//! [`PoolState::stage_inbound`]), then applies every pool's staged inbound
+//! [`PoolState::stage_inbound`]), routes each drain pull out of its source pool
+//! ([`PoolState::stage_outbound`]), then applies every pool's staged net delta
 //! ([`PoolState::commit`]). Staging never changes a pool's observable value
 //! until commit, so all stage computations within a step see consistent
 //! pre-step values regardless of order.
@@ -41,6 +44,8 @@ pub enum NodeState {
     Source(SourceState),
     /// A pool with held resources.
     Pool(PoolState),
+    /// An automatic drain (no held state).
+    Drain(DrainState),
 }
 
 impl NodeState {
@@ -50,6 +55,7 @@ impl NodeState {
         match node {
             Node::Source(_) => NodeState::Source(SourceState::new()),
             Node::Pool(p) => NodeState::Pool(PoolState::new(p.resources.default)),
+            Node::Drain(_) => NodeState::Drain(DrainState::new()),
         }
     }
 }
@@ -77,6 +83,21 @@ impl SourceState {
     }
 }
 
+/// Runtime state of a `drain`.
+///
+/// A drain destroys pulled units and holds nothing, so this is a zero-sized
+/// marker. Pull amounts are computed by the engine from the source pool's
+/// start-of-step snapshot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrainState;
+
+impl DrainState {
+    /// Create a drain's runtime state.
+    pub fn new() -> Self {
+        DrainState
+    }
+}
+
 /// Runtime state of a `pool`.
 ///
 /// Holds the current `"default"`-color count plus the inbound units staged for
@@ -92,6 +113,8 @@ pub struct PoolState {
     default: u64,
     /// Inbound units received this step, applied (and cleared) at commit.
     staged_inbound: u64,
+    /// Outbound units pulled by drains this step, applied (and cleared) at commit.
+    staged_outbound: u64,
 }
 
 impl PoolState {
@@ -100,6 +123,7 @@ impl PoolState {
         PoolState {
             default: initial,
             staged_inbound: 0,
+            staged_outbound: 0,
         }
     }
 
@@ -123,13 +147,28 @@ impl PoolState {
         self.staged_inbound = self.staged_inbound.saturating_add(units);
     }
 
-    /// Apply the inbound staged this step to the held count and clear the stage.
+    /// Stage `units` of outbound resource pulled by a drain this step.
     ///
-    /// After commit the pool's value has risen by the net inbound delivered this
-    /// step (no capacity clamp in M1). Saturating for overflow safety, as above.
+    /// The engine computes the pull from the pool's start-of-step snapshot, so
+    /// staging outbound does not change [`value`](PoolState::value) until commit.
+    pub fn stage_outbound(&mut self, units: u64) {
+        self.staged_outbound = self.staged_outbound.saturating_add(units);
+    }
+
+    /// Apply the staged net delta this step to the held count and clear staging.
+    ///
+    /// After commit the pool's value is `held + inbound - outbound`, floored at
+    /// zero defensively. Under the M1 one-outbound-drain rule, outbound is
+    /// computed as `min(rate, snapshot)` and cannot exceed the held value for a
+    /// validated diagram, but the floor keeps hand-constructed future contention
+    /// from underflowing.
     pub fn commit(&mut self) {
-        self.default = self.default.saturating_add(self.staged_inbound);
+        self.default = self
+            .default
+            .saturating_add(self.staged_inbound)
+            .saturating_sub(self.staged_outbound);
         self.staged_inbound = 0;
+        self.staged_outbound = 0;
     }
 }
 
@@ -188,6 +227,32 @@ mod tests {
         pool.stage_inbound(3);
         pool.commit();
         assert_eq!(pool.value(), 5);
+    }
+
+    #[test]
+    fn stage_outbound_subtracts_at_commit_only() {
+        let mut pool = PoolState::new(5);
+        pool.stage_outbound(3);
+        assert_eq!(pool.value(), 5);
+        pool.commit();
+        assert_eq!(pool.value(), 2);
+    }
+
+    #[test]
+    fn inbound_and_outbound_commit_as_net_delta() {
+        let mut pool = PoolState::new(5);
+        pool.stage_inbound(2);
+        pool.stage_outbound(4);
+        pool.commit();
+        assert_eq!(pool.value(), 3);
+    }
+
+    #[test]
+    fn outbound_commit_floors_at_zero_defensively() {
+        let mut pool = PoolState::new(2);
+        pool.stage_outbound(5);
+        pool.commit();
+        assert_eq!(pool.value(), 0);
     }
 
     #[test]
@@ -272,6 +337,7 @@ mod tests {
                     assert!(node.is_pool());
                     assert_eq!(p.value(), 4);
                 }
+                NodeState::Drain(_) => assert!(node.is_drain()),
             }
         }
     }

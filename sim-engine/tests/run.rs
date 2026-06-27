@@ -18,6 +18,58 @@ const TAP_AND_BUCKET: &str = r#"{
   ]
 }"#;
 
+const BATHTUB_GROWTH: &str = r#"{
+  "version": 1,
+  "name": "bathtub growth",
+  "nodes": [
+    { "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" },
+    { "id": "pool", "type": "pool", "label": "Tub", "showInChart": true, "resources": { "default": 0 } },
+    { "id": "drain", "type": "drain", "label": "Drain", "activationMode": "automatic" }
+  ],
+  "connections": [
+    { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" },
+    { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "1" }
+  ]
+}"#;
+
+const BATHTUB_EQUILIBRIUM: &str = r#"{
+  "version": 1,
+  "name": "bathtub equilibrium",
+  "nodes": [
+    { "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" },
+    { "id": "pool", "type": "pool", "label": "Tub", "showInChart": true, "resources": { "default": 0 } },
+    { "id": "drain", "type": "drain", "label": "Drain", "activationMode": "automatic" }
+  ],
+  "connections": [
+    { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" },
+    { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "1" }
+  ]
+}"#;
+
+const BATHTUB_SATURATION: &str = r#"{
+  "version": 1,
+  "name": "bathtub saturation",
+  "nodes": [
+    { "id": "pool", "type": "pool", "label": "Tub", "showInChart": true, "resources": { "default": 1 } },
+    { "id": "drain", "type": "drain", "label": "Drain", "activationMode": "automatic" }
+  ],
+  "connections": [
+    { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "5" }
+  ]
+}"#;
+
+const BATHTUB_DRAIN_ALL: &str = r#"{
+  "version": 1,
+  "name": "bathtub drain all",
+  "nodes": [
+    { "id": "pool", "type": "pool", "label": "Tub", "showInChart": true, "resources": { "default": 3 } },
+    { "id": "drain", "type": "drain", "label": "Drain", "activationMode": "automatic" }
+  ],
+  "connections": [
+    { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "all" }
+  ]
+}"#;
+
 fn params(mode: &str, seed: u64, steps: u64) -> RunParams {
     RunParams {
         mode: mode.to_string(),
@@ -34,6 +86,43 @@ fn golden_tap_and_bucket_run() {
 
     assert_eq!(result.series().len(), 1, "only the pool is charted");
     assert_eq!(result.series()["pool"], vec![0, 1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn bathtub_growth_matches_sim_spec_golden() {
+    let diagram = load(BATHTUB_GROWTH).unwrap();
+    let result = run(&diagram, params("quick", 0, 5)).unwrap();
+    assert_eq!(result.series().len(), 1, "only the pool is charted");
+    assert_eq!(result.series()["pool"], vec![0, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn bathtub_equilibrium_matches_sim_spec_golden() {
+    let diagram = load(BATHTUB_EQUILIBRIUM).unwrap();
+    let result = run(&diagram, params("quick", 0, 5)).unwrap();
+    assert_eq!(result.series()["pool"], vec![0, 1, 1, 1, 1, 1]);
+}
+
+#[test]
+fn fixed_drain_saturates_at_start_snapshot() {
+    let diagram = load(BATHTUB_SATURATION).unwrap();
+    let result = run(&diagram, params("quick", 0, 3)).unwrap();
+    assert_eq!(result.series()["pool"], vec![1, 0, 0, 0]);
+}
+
+#[test]
+fn all_drain_empties_prefilled_pool_without_source_feed() {
+    let diagram = load(BATHTUB_DRAIN_ALL).unwrap();
+    let result = run(&diagram, params("quick", 0, 2)).unwrap();
+    assert_eq!(result.series()["pool"], vec![3, 0, 0]);
+}
+
+#[test]
+fn bathtub_output_is_identical_for_any_seed() {
+    let diagram = load(BATHTUB_GROWTH).unwrap();
+    let a = run(&diagram, params("quick", 0, 5)).unwrap();
+    let b = run(&diagram, params("quick", 999_999, 5)).unwrap();
+    assert_eq!(a, b);
 }
 
 #[test]

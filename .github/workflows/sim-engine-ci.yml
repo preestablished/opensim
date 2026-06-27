@@ -105,10 +105,14 @@ jobs:
       # Drive the built sim-engine-adapter through sim-conform over the frozen
       # subprocess JSON boundary. An absolute, space-free engine path is required
       # (`--engine` is whitespace-split). A mismatch exits non-zero and fails CI.
-      - name: Conformance gate (tap & bucket via sim-engine-adapter)
+      - name: Conformance gate (shared fixtures via sim-engine-adapter)
         run: |
           set -euo pipefail
           ENGINE="$GITHUB_WORKSPACE/sim-engine/target/debug/sim-engine-adapter"
           sim-spec/target/debug/sim-conform conform \
             sim-spec/fixtures/tap-and-bucket.json \
+            sim-spec/fixtures/bathtub-growth.json \
+            sim-spec/fixtures/bathtub-equilibrium.json \
+            sim-spec/fixtures/bathtub-saturation.json \
+            sim-spec/fixtures/bathtub-drain-all.json \
             --engine "$ENGINE"

@@ -84,6 +84,23 @@ mod tests {
       "run": { "mode": "quick", "seed": 0, "steps": 5 }
     }"#;
 
+    const BATHTUB_INPUT: &str = r#"{
+      "diagram": {
+        "version": 1,
+        "name": "bathtub growth",
+        "nodes": [
+          { "id": "src", "type": "source", "activationMode": "automatic" },
+          { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+          { "id": "drain", "type": "drain", "activationMode": "automatic" }
+        ],
+        "connections": [
+          { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" },
+          { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "1" }
+        ]
+      },
+      "run": { "mode": "quick", "seed": 0, "steps": 5 }
+    }"#;
+
     #[test]
     fn golden_input_produces_the_contract_output() {
         assert_eq!(
@@ -96,6 +113,14 @@ mod tests {
     fn seed_does_not_change_the_output() {
         let other = GOLDEN_INPUT.replace(r#""seed": 0"#, r#""seed": 987654321"#);
         assert_eq!(process(&other).unwrap(), process(GOLDEN_INPUT).unwrap());
+    }
+
+    #[test]
+    fn bathtub_input_produces_the_contract_output() {
+        assert_eq!(
+            process(BATHTUB_INPUT).unwrap(),
+            r#"{"series":{"pool":[0,2,3,4,5,6]}}"#
+        );
     }
 
     #[test]
@@ -144,7 +169,7 @@ mod tests {
     #[test]
     fn malformed_diagram_is_an_error() {
         // Unknown node type -> schema rejection inside load_value.
-        let bad = GOLDEN_INPUT.replace(r#""type": "source""#, r#""type": "drain""#);
+        let bad = GOLDEN_INPUT.replace(r#""type": "source""#, r#""type": "widget""#);
         assert!(process(&bad).is_err());
     }
 

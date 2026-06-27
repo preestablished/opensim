@@ -1,33 +1,29 @@
 //! Flow-rate resolution.
 //!
-//! A resource connection carries a `label` string (e.g. `"1"`) that encodes its
-//! integer flow rate. sim-expression owns the label grammar, so [`resolve_flow_rate`]
-//! does **not** parse the label here — it calls
+//! A resource connection carries a `label` string (e.g. `"1"` or `"all"`) that
+//! encodes its flow rate. sim-expression owns the label grammar, so
+//! [`resolve_flow_rate`] does **not** parse the label here — it calls
 //! [`sim_expression::evaluate_flow_rate`], passing the run's injected
-//! [`Environment`] and [`Rng`]. M1's only label form is a fixed non-negative
-//! integer (which reads neither the env nor the rng), but the call site passes
-//! them already so later label forms (node references, dice) slot in without a
-//! signature change.
+//! [`Environment`] and [`Rng`]. M1's fixed and `"all"` label forms read neither
+//! the env nor the rng, but the call site passes them already so later label
+//! forms (node references, dice) slot in without a signature change.
 //!
 //! A label that sim-expression cannot resolve surfaces as
 //! [`EngineError::Flow`] (via the `From<LabelError>` impl), never as a panic. In
-//! M1 the only failure is a parse error.
+//! M1 failures are parse/grammar errors.
 
-use sim_expression::{evaluate_flow_rate, Environment, Rng};
+use sim_expression::{evaluate_flow_rate, Environment, FlowRate, Rng};
 
 use crate::error::EngineError;
 
-/// Resolve a connection's flow-rate `label` into its integer rate `r` by calling
-/// sim-expression.
+/// Resolve a connection's flow-rate `label` into a classified [`FlowRate`] by
+/// calling sim-expression.
 ///
-/// The returned `i64` is the rate the step loop emits per executed step. In M1
-/// it is always non-negative (the schema's `label` pattern admits only
-/// non-negative-integer syntax, and the fixed-integer form evaluates to `n >= 0`).
-/// The type is `i64` — not `u64` — to mirror sim-expression's frozen return type
-/// without a lossy/premature conversion; later register forms can legitimately
-/// evaluate to a value that is truncated toward zero, and the step loop performs
-/// any narrowing at the point of use. `env` and `rng` are forwarded verbatim to
-/// sim-expression; M1 reads neither.
+/// `FlowRate::Fixed(n)` carries the integer rate the step loop emits or pulls
+/// per executed step. `FlowRate::All` is endpoint-sensitive: validation rejects
+/// it for source-to-pool pushes, and pool-to-drain pulls turn it into the source
+/// pool's full start-of-step snapshot value. `env` and `rng` are forwarded
+/// verbatim to sim-expression; M1 reads neither.
 ///
 /// Returns [`EngineError::Flow`] if the label is not resolvable (the `?`
 /// converts the underlying `LabelError`).
@@ -35,7 +31,7 @@ pub fn resolve_flow_rate(
     label: &str,
     env: &impl Environment,
     rng: &mut impl Rng,
-) -> Result<i64, EngineError> {
+) -> Result<FlowRate, EngineError> {
     Ok(evaluate_flow_rate(label, env, rng)?)
 }
 
@@ -50,7 +46,7 @@ mod tests {
 
     /// Resolve `label` through the real injected env/rng types (M1 reads neither,
     /// but this exercises the actual call wiring the engine will use).
-    fn resolve(label: &str) -> Result<i64, EngineError> {
+    fn resolve(label: &str) -> Result<FlowRate, EngineError> {
         let snapshot: BTreeMap<String, u64> = BTreeMap::new();
         let env = SnapshotEnv::new(&snapshot);
         let mut rng = SeededRng::new(0);
@@ -59,9 +55,14 @@ mod tests {
 
     #[test]
     fn resolves_plain_integer_label() {
-        assert_eq!(resolve("1").unwrap(), 1);
-        assert_eq!(resolve("13").unwrap(), 13);
-        assert_eq!(resolve("0").unwrap(), 0);
+        assert_eq!(resolve("1").unwrap(), FlowRate::Fixed(1));
+        assert_eq!(resolve("13").unwrap(), FlowRate::Fixed(13));
+        assert_eq!(resolve("0").unwrap(), FlowRate::Fixed(0));
+    }
+
+    #[test]
+    fn resolves_all_label() {
+        assert_eq!(resolve("all").unwrap(), FlowRate::All);
     }
 
     #[test]
@@ -69,7 +70,7 @@ mod tests {
         // sim-expression treats an empty/absent label as the default rate 1.
         // (M1's schema makes `label` required, so the engine never passes "";
         // this documents that flow.rs forwards the string verbatim.)
-        assert_eq!(resolve("").unwrap(), 1);
+        assert_eq!(resolve("").unwrap(), FlowRate::Fixed(1));
     }
 
     #[test]

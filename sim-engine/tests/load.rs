@@ -114,7 +114,7 @@ fn load_value_matches_load() {
 
 #[test]
 fn rejects_unknown_node_type() {
-    let f = GOLDEN.replace(r#""type": "source""#, r#""type": "drain""#);
+    let f = GOLDEN.replace(r#""type": "source""#, r#""type": "widget""#);
     assert_schema_rejected(&f);
 }
 
@@ -236,6 +236,27 @@ fn rejects_missing_version() {
     assert_schema_rejected(&f);
 }
 
+#[test]
+fn loads_bathtub_with_drain_and_all_label() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 3 } },
+        { "id": "drain", "type": "drain", "activationMode": "automatic" }
+      ],
+      "connections": [
+        { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" },
+        { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "all" }
+      ]
+    }"#;
+    let d = load(diagram).expect("valid bathtub diagram loads");
+    let drain = d.nodes.iter().find(|n| n.id() == "drain").unwrap();
+    assert!(drain.is_drain());
+    assert!(!drain.show_in_chart());
+    assert_eq!(drain.initial_count(), None);
+}
+
 // ---- Uniqueness rejection ----
 
 #[test]
@@ -320,13 +341,68 @@ fn rejects_dangling_origin() {
 }
 
 #[test]
+fn rejects_source_to_drain_endpoint() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "drain", "type": "drain", "activationMode": "automatic" }
+      ],
+      "connections": [
+        { "id": "bad", "kind": "resource", "originId": "src", "targetId": "drain", "label": "1" }
+      ]
+    }"#;
+    match assert_rejected(diagram) {
+        EngineError::Validation(v) => assert!(
+            v.iter().any(|m| m.contains("not supported in M1")),
+            "got: {v:?}"
+        ),
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn rejects_source_to_pool_all_label() {
+    let f = GOLDEN.replace(r#""label": "1" }"#, r#""label": "all" }"#);
+    match assert_rejected(&f) {
+        EngineError::Validation(v) => assert!(
+            v.iter().any(|m| m.contains("only valid for pool-to-drain")),
+            "got: {v:?}"
+        ),
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn rejects_multiple_outbound_pool_to_drain_connections() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 3 } },
+        { "id": "drain_a", "type": "drain", "activationMode": "automatic" },
+        { "id": "drain_b", "type": "drain", "activationMode": "automatic" }
+      ],
+      "connections": [
+        { "id": "empty_a", "kind": "resource", "originId": "pool", "targetId": "drain_a", "label": "1" },
+        { "id": "empty_b", "kind": "resource", "originId": "pool", "targetId": "drain_b", "label": "1" }
+      ]
+    }"#;
+    match assert_rejected(diagram) {
+        EngineError::Validation(v) => {
+            assert!(v.iter().any(|m| m.contains("at most one")), "got: {v:?}")
+        }
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
 fn rejects_origin_that_is_not_a_source() {
-    // Point originId at the pool (a non-source).
+    // Point originId at the pool, producing an unsupported pool-to-pool pair.
     let f = GOLDEN.replace(r#""originId": "src""#, r#""originId": "pool""#);
     match assert_rejected(&f) {
         EngineError::Validation(v) => {
             assert!(
-                v.iter().any(|m| m.contains("must reference a source")),
+                v.iter().any(|m| m.contains("not supported in M1")),
                 "got: {v:?}"
             );
         }
@@ -336,12 +412,12 @@ fn rejects_origin_that_is_not_a_source() {
 
 #[test]
 fn rejects_target_that_is_not_a_pool() {
-    // Point targetId at the source (a non-pool).
+    // Point targetId at the source, producing an unsupported source-to-source pair.
     let f = GOLDEN.replace(r#""targetId": "pool""#, r#""targetId": "src""#);
     match assert_rejected(&f) {
         EngineError::Validation(v) => {
             assert!(
-                v.iter().any(|m| m.contains("must reference a pool")),
+                v.iter().any(|m| m.contains("not supported in M1")),
                 "got: {v:?}"
             );
         }

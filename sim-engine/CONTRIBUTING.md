@@ -10,18 +10,20 @@ or a run feature.
 
 1. **Node types grow one at a time, in lockstep with `sim-spec`.** Add a node
    type only when a milestone needs it *and* the `sim-spec` schema can express
-   it. Milestone 1 ships exactly two node types — an automatic `source` and a
-   `pool` — and one connection kind (`resource`). Do not pre-build node types,
-   connection kinds, capacity logic, colors, or fields that the vendored schema
-   (`schema/diagram.schema.json`) does not yet define; the schema rejects them
-   and the conformance gate would have nothing to check them against.
+   it. Milestone 1 ships exactly three node types — automatic `source` and
+   `drain` nodes plus a `pool` — and one connection kind (`resource`). Do not
+   pre-build node types, connection kinds, capacity logic, colors, or fields that
+   the vendored schema (`schema/diagram.schema.json`) does not yet define; the
+   schema rejects them and the conformance gate would have nothing to check them
+   against.
 
 2. **Label forms grow in lockstep with `sim-expression`.** Flow-rate labels are
    resolved by *calling* `sim-expression` (see `src/flow.rs`); this crate never
-   parses labels. M1 exercises only the fixed non-negative-integer form. A new
-   label form is added to `sim-expression` first (one form at a time, per that
-   crate's `CONTRIBUTING.md`) and consumed here without changing the call site.
-   Do not build label handling the evaluator does not yet support.
+   parses labels. M1 exercises fixed non-negative-integer labels plus `"all"`
+   for pool-to-drain pulls. A new label form is added to `sim-expression` first
+   (one form at a time, per that crate's `CONTRIBUTING.md`) and consumed here
+   without changing the call site. Do not build label handling the evaluator
+   does not yet support.
 
 3. **No speculative scaffolding.** Until a feature is implemented, it is absent,
    not half-wired. Module stubs exist so each milestone bead edits its own file,
@@ -34,8 +36,8 @@ or a run feature.
    the stream is identical across conforming engines. All M1 math is integer.
 
 5. **Conformance is the merge gate.** Every change must keep the `sim-spec`
-   conformance suite green (see *Quality gates*). The tap & bucket fixture is
-   the M1 golden; a red `conform` run blocks merge.
+   conformance suite green (see *Quality gates*). The tap & bucket and bathtub
+   fixtures are the M1 goldens; a red `conform` run blocks merge.
 
 ## Pinned `sim-expression` dependency and its frozen API
 
@@ -44,8 +46,10 @@ version in `Cargo.toml`). It consumes exactly this **frozen public API**, and
 renaming or reshaping any of these is a *coordinated breaking change* across
 both crates (and the milestone prompts):
 
-- `evaluate_flow_rate(label, &impl Environment, &mut impl Rng) -> Result<i64, LabelError>`
+- `evaluate_flow_rate(label, &impl Environment, &mut impl Rng) -> Result<FlowRate, LabelError>`
   — the single entry point for resolving a connection's flow-rate label.
+- `FlowRate` (`Fixed(n)` or `All`, `#[non_exhaustive]`) — consumed by the engine
+  at the endpoint-specific staging site.
 - the `Environment` trait (`node_value`, `default_die`) — implemented here by
   `env::SnapshotEnv`.
 - the `Rng` trait (`next_u64`) — implemented here by `rng::SeededRng`.
@@ -73,11 +77,11 @@ stdin {diagram, run}                                         stdout {series}
 - **Library engine.** A discrete time loop running the M1 two-phase synchronous
   step model (`src/engine.rs`). **Step 0** records each charted node's baseline
   with no firing; **each executed step `t` in `1..=N`** snapshots current values
-  (reads), stages each automatic source's emitted units onto its target pool
-  (writes are staged, never observed mid-step), commits, then records. A
-  recorded series has exactly **`N + 1`** entries (the step-index convention,
-  `sim-spec/docs/contract-m1.md` §1). State is per-node (`src/nodes.rs`), kept
-  separate from the loop.
+  (reads), stages each automatic source's emitted units onto its target pool and
+  each drain pull out of its source pool (writes are staged, never observed
+  mid-step), commits, then records. A recorded series has exactly **`N + 1`**
+  entries (the step-index convention, `sim-spec/docs/contract-m1.md` §1). State
+  is per-node (`src/nodes.rs`), kept separate from the loop.
 - **Result shape.** `RunResult` serializes to `{"series": {"<nodeId>": [..]}}`,
   keyed by exactly the `showInChart` nodes (`src/result.rs`).
 - **Thin adapter.** `sim-engine-adapter` reads the `{diagram, run}` envelope on
@@ -115,5 +119,9 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked   # broken doc links fai
 # Conformance gate (the merge-blocking check), from the repo root:
 #   build sim-conform from the sim-spec workspace, then:
 #   sim-conform conform sim-spec/fixtures/tap-and-bucket.json \
+#     sim-spec/fixtures/bathtub-growth.json \
+#     sim-spec/fixtures/bathtub-equilibrium.json \
+#     sim-spec/fixtures/bathtub-saturation.json \
+#     sim-spec/fixtures/bathtub-drain-all.json \
 #     --engine <abs path to sim-engine/target/debug/sim-engine-adapter>
 ```

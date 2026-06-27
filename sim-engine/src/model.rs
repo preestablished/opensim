@@ -43,7 +43,7 @@ pub struct Diagram {
     pub connections: Vec<Connection>,
 }
 
-/// An M1 node — exactly one of a `source` or a `pool`, discriminated by the
+/// An M1 node — exactly one of a `source`, `pool`, or `drain`, discriminated by the
 /// `type` tag. Modelling this as an enum (rather than a struct with optional
 /// fields) is what makes a malformed combination — e.g. a source with
 /// `resources`, or a pool without — unrepresentable / rejected.
@@ -54,6 +54,8 @@ pub enum Node {
     Source(SourceNode),
     /// A resource accumulator (the "bucket").
     Pool(PoolNode),
+    /// An automatic resource sink (the "drain").
+    Drain(DrainNode),
 }
 
 /// A `source` node. It is `automatic` and push-out only; it carries no
@@ -97,6 +99,31 @@ pub struct PoolNode {
     pub resources: Resources,
 }
 
+/// A `drain` node. It is `automatic` and pull-in only; it carries no
+/// `resources` and no value series (`showInChart: true` is rejected on a
+/// drain).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrainNode {
+    /// Unique node id, referenced by connections.
+    pub id: String,
+    /// Display name (human-facing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// How the node is marked automatic. M1 needs only `"automatic"`.
+    #[serde(rename = "activationMode")]
+    pub activation_mode: ActivationMode,
+    /// A drain carries no value series. The schema constrains this to `false`
+    /// (or omission); the field exists here only so an explicit `false` is not
+    /// rejected as an unknown field by `deny_unknown_fields`.
+    #[serde(
+        rename = "showInChart",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub show_in_chart: Option<bool>,
+}
+
 /// The closed `resources` object. M1 has exactly one implicit color, id
 /// `"default"`; later color milestones add keys instead of changing the type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -123,7 +150,7 @@ pub enum ConnectionKind {
 }
 
 /// A resource connection. The M1 endpoint constraints (`origin_id` references a
-/// `source`, `target_id` a `pool`) are referential and enforced by
+/// `source` to `pool` or `pool` to `drain`) are referential and enforced by
 /// [`crate::validate`], not by the type system or the schema.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -132,16 +159,15 @@ pub struct Connection {
     pub id: String,
     /// The connection kind; `"resource"` in M1.
     pub kind: ConnectionKind,
-    /// Origin node id; must reference a `source`.
+    /// Origin node id; must reference a `source` or `pool`.
     #[serde(rename = "originId")]
     pub origin_id: String,
-    /// Target node id; must reference a `pool`.
+    /// Target node id; must reference a `pool` or `drain`.
     #[serde(rename = "targetId")]
     pub target_id: String,
-    /// The integer flow rate, encoded as a non-negative-integer JSON string
-    /// (schema pattern `^(0|[1-9][0-9]*)$`). It is parsed to an integer rate by
-    /// the flow bead via `sim-expression`; this bead keeps it as the raw string
-    /// to reserve that seam.
+    /// The flow rate, encoded as either a non-negative-integer JSON string or
+    /// the literal `"all"`. It is parsed by the flow bead via `sim-expression`;
+    /// this bead keeps it as the raw string to reserve that seam.
     pub label: String,
 }
 
@@ -151,6 +177,7 @@ impl Node {
         match self {
             Node::Source(s) => &s.id,
             Node::Pool(p) => &p.id,
+            Node::Drain(d) => &d.id,
         }
     }
 
@@ -164,12 +191,18 @@ impl Node {
         matches!(self, Node::Pool(_))
     }
 
+    /// Whether this node is a `drain`.
+    pub fn is_drain(&self) -> bool {
+        matches!(self, Node::Drain(_))
+    }
+
     /// Whether this node's value series is recorded. Only pools can be charted
     /// in M1 (a source carries no value series).
     pub fn show_in_chart(&self) -> bool {
         match self {
             Node::Source(_) => false,
             Node::Pool(p) => p.show_in_chart,
+            Node::Drain(_) => false,
         }
     }
 
@@ -179,6 +212,7 @@ impl Node {
         match self {
             Node::Source(_) => None,
             Node::Pool(p) => Some(p.resources.default),
+            Node::Drain(_) => None,
         }
     }
 }
@@ -209,8 +243,9 @@ pub fn load(json: &str) -> Result<Diagram, EngineError> {
 ///    source, and any unknown property).
 /// 2. **Typed deserialization** into [`Diagram`] (a second, independent guard).
 /// 3. **Referential** rules JSON Schema cannot express: node ids and connection
-///    ids are each unique, and every connection's `originId` references a
-///    `source` and its `targetId` a `pool`.
+///    ids are each unique, every connection is either `source -> pool` or
+///    `pool -> drain`, `"all"` is valid only on `pool -> drain`, and each pool
+///    has at most one outbound drain connection.
 pub fn load_value(value: serde_json::Value) -> Result<Diagram, EngineError> {
     // Layer 1: JSON Schema validation (the primary structural gate).
     validate::validate_schema(&value)?;

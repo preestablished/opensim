@@ -32,14 +32,13 @@ pub enum EngineError {
     /// where most structural rejections surface).
     Schema(Vec<String>),
     /// The diagram was schema-valid but broke an M1 semantic rule that JSON
-    /// Schema cannot express — currently the referential endpoint constraints
-    /// (a connection's `originId` must reference a `source` and `targetId` a
-    /// `pool`). Carries one message per violation.
+    /// Schema cannot express — currently endpoint pairs, endpoint-sensitive
+    /// `"all"` usage, and at-most-one outbound drain connection per pool.
+    /// Carries one message per violation.
     Validation(Vec<String>),
-    /// A connection's flow-rate `label` could not be resolved into an integer
-    /// rate. sim-expression owns label parsing, so this wraps the underlying
-    /// [`sim_expression::LabelError`] verbatim. In M1 this is always a parse
-    /// failure (the only label form is a fixed integer).
+    /// A connection's flow-rate `label` could not be resolved. sim-expression
+    /// owns label parsing, so this wraps the underlying
+    /// [`sim_expression::LabelError`] verbatim.
     Flow(sim_expression::LabelError),
 }
 

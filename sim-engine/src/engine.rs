@@ -15,10 +15,10 @@
 //!   baseline value is recorded (a pool's initial `resources["default"]`).
 //! - **Each executed step `t` in `1..=steps`** runs the two-phase cycle:
 //!   *snapshot* the current node values (reads come from this snapshot), resolve
-//!   eligibility (automatic nodes fire — in M1, the source), *stage* each firing
-//!   source's emitted units onto its target pool (writes are staged, never
-//!   observed mid-step), *commit* the staged deltas, then *record* each
-//!   `showInChart` node's committed value.
+//!   eligibility (automatic sources and drains fire), *stage* each source's
+//!   emitted units onto its target pool and each drain pull out of its source
+//!   pool (writes are staged, never observed mid-step), *commit* the staged
+//!   deltas, then *record* each `showInChart` node's committed value.
 //!
 //! A recorded series therefore has exactly `steps + 1` entries (indices
 //! `0..=steps`). M1 has no randomness, so the output is identical for any
@@ -35,6 +35,7 @@ use crate::model::Diagram;
 use crate::nodes::NodeState;
 use crate::result::{RunRecorder, RunResult};
 use crate::rng::SeededRng;
+use sim_expression::FlowRate;
 
 /// Parameters for one run, matching the frozen adapter-input `run` block
 /// (`sim-spec/docs/contract-m1.md` §4).
@@ -55,8 +56,8 @@ pub struct RunParams {
 
 /// Play a run over a validated diagram, producing its per-charted-node series.
 ///
-/// `diagram` is assumed already validated (e.g. by [`crate::load`]): a
-/// connection's `originId` references a `source` and its `targetId` a `pool`.
+/// `diagram` is assumed already validated (e.g. by [`crate::load`]): each
+/// connection is either `source -> pool` or `pool -> drain`.
 /// Returns [`EngineError::Validation`] if `mode` is not `"quick"`, or
 /// [`EngineError::Flow`] if a flow-rate label cannot be resolved.
 pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineError> {
@@ -109,28 +110,42 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             .iter()
             .filter_map(|(id, st)| match st {
                 NodeState::Pool(p) => Some((id.clone(), p.value())),
-                NodeState::Source(_) => None,
+                NodeState::Source(_) | NodeState::Drain(_) => None,
             })
             .collect();
         let env = SnapshotEnv::new(&snapshot);
 
-        // Eligibility + stage. Every resource connection originates at a source
-        // (validated) and M1 sources are automatic, so each fires: resolve its
-        // rate and stage the emitted units onto the target pool.
+        // Eligibility + stage. Source origins push into pools; pool origins are
+        // pull requests from drains and stage outbound on the origin pool. All
+        // pull availability is read from `snapshot`, never from staged writes.
         for conn in &diagram.connections {
             let rate = resolve_flow_rate(&conn.label, &env, &mut rng)?;
-            // M1 rates are non-negative; clamp defends a future signed form
-            // without panicking.
-            let rate = u64::try_from(rate).unwrap_or(0);
-            let units = match node_states.get(conn.origin_id.as_str()) {
-                Some(NodeState::Source(s)) => s.emit(rate),
-                // A validated diagram always has a source origin; a non-source or
-                // missing origin (only reachable on unvalidated input) pushes
-                // nothing.
-                _ => 0,
-            };
-            if let Some(NodeState::Pool(p)) = node_states.get_mut(conn.target_id.as_str()) {
-                p.stage_inbound(units);
+            match node_states.get(conn.origin_id.as_str()) {
+                Some(NodeState::Source(s)) => {
+                    let units = match rate {
+                        FlowRate::Fixed(rate) => s.emit(u64::try_from(rate).unwrap_or(0)),
+                        FlowRate::All => 0,
+                        _ => 0,
+                    };
+                    if let Some(NodeState::Pool(p)) = node_states.get_mut(conn.target_id.as_str()) {
+                        p.stage_inbound(units);
+                    }
+                }
+                Some(NodeState::Pool(_)) => {
+                    let available = snapshot.get(conn.origin_id.as_str()).copied().unwrap_or(0);
+                    let units = match rate {
+                        FlowRate::Fixed(rate) => u64::try_from(rate).unwrap_or(0).min(available),
+                        FlowRate::All => available,
+                        _ => 0,
+                    };
+                    if let Some(NodeState::Pool(p)) = node_states.get_mut(conn.origin_id.as_str()) {
+                        p.stage_outbound(units);
+                    }
+                }
+                // A validated diagram always has source->pool or pool->drain
+                // endpoints. Missing/drain origins are reachable only on
+                // hand-constructed unvalidated input and stage nothing.
+                Some(NodeState::Drain(_)) | None => {}
             }
         }
 

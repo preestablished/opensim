@@ -5,9 +5,9 @@
 //! It is the read-only view a label/expression evaluation reaches the
 //! surrounding simulation state through.
 //!
-//! M1's only label form is a fixed integer literal, which references neither a
-//! node value nor the default die, so this environment is never read at runtime
-//! in M1. It is scaffolded now because it is part of the frozen API surface the
+//! M1's fixed-integer and `"all"` label forms reference neither a node value nor
+//! the default die, so this environment is not read by the current label grammar.
+//! It is still threaded through because it is part of the frozen API surface the
 //! engine evaluates labels against: later forms (node-value references, the
 //! bare-`D` default die) slot in without an API change.
 
@@ -41,7 +41,7 @@ impl Environment for SnapshotEnv<'_> {
         // returns full precision (truncation happens only at the point of use,
         // in sim-expression's evaluate_flow_rate). Counts above 2^53 would lose
         // precision, but that is far outside any realistic M1 range, and this
-        // path is unused in M1 anyway (fixed-integer labels reference no node).
+        // path is unused in M1 anyway (current labels reference no node).
         self.values.get(id).map(|&v| v as f64)
     }
 
