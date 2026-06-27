@@ -11,16 +11,16 @@
 //!
 //! # Additive growth
 //!
-//! Milestone 1 has exactly **one** node kind: a fixed non-negative integer flow
-//! rate. Later grammar forms (dice, intervals, multipliers, percentages,
-//! conditions, ranges, modifiers, triggers, function calls) are added as *new*
-//! `Expr` variants without changing the public evaluation API. No placeholder
-//! variants for those deferred forms exist now.
+//! The current AST has a fixed non-negative integer flow-rate node and the
+//! resource-connection `all` flow-rate node. Later grammar forms (dice,
+//! intervals, multipliers, percentages, conditions, ranges, modifiers,
+//! triggers, function calls) are added as *new* `Expr` variants without
+//! changing the public evaluation API. No placeholder variants for those
+//! deferred forms exist now.
 
 /// A parsed label expression.
 ///
-/// In Milestone 1 the only variant is a fixed integer flow rate; the enum grows
-/// additively as later forms land.
+/// The enum grows additively as later forms land.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Expr {
     /// A fixed non-negative integer flow rate, e.g. `0`, `2`, `13`.
@@ -30,6 +30,8 @@ pub(crate) enum Expr {
     /// [`LabelError`](crate::LabelError). Evaluation returns it directly as the
     /// flow rate.
     FixedRate(i64),
+    /// The lowercase `all` flow-rate form.
+    All,
 }
 
 #[cfg(test)]
@@ -41,7 +43,9 @@ mod tests {
         let a = Expr::FixedRate(13);
         assert_eq!(a, a.clone());
         assert_ne!(Expr::FixedRate(13), Expr::FixedRate(0));
+        assert_ne!(Expr::FixedRate(13), Expr::All);
         // Debug is available (used in evaluator error context / test failures).
         assert_eq!(format!("{:?}", Expr::FixedRate(2)), "FixedRate(2)");
+        assert_eq!(format!("{:?}", Expr::All), "All");
     }
 }
