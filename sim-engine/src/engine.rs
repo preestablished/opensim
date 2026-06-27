@@ -9,7 +9,7 @@
 //!
 //! The model is the directly-observable subset of `sim-spec/docs/contract-m1.md`
 //! §2. Each run is built from fresh state (a new node-state map and a freshly
-//! seeded PRNG), so it is reproducible from its seed.
+//! seeded PRNG), so dice-bearing labels are reproducible from their seed.
 //!
 //! - **Step 0** is the initial state: nothing fires; each `showInChart` node's
 //!   baseline value is recorded (a pool's initial `resources["default"]`).
@@ -21,8 +21,7 @@
 //!   then *record* each `showInChart` node's committed value.
 //!
 //! A recorded series therefore has exactly `steps + 1` entries (indices
-//! `0..=steps`). M1 has no randomness, so the output is identical for any
-//! `seed`, and all arithmetic is integer.
+//! `0..=steps`). All arithmetic is integer.
 
 use std::collections::BTreeMap;
 
@@ -47,8 +46,7 @@ use sim_expression::FlowRate;
 pub struct RunParams {
     /// Run mode; only `"quick"` is legal in M1.
     pub mode: String,
-    /// PRNG seed. Recorded and passed through; M1 has no randomness so it does
-    /// not affect the output.
+    /// PRNG seed used by dice-bearing labels.
     pub seed: u64,
     /// Number of executed steps `N`; the recorded series has `N + 1` entries.
     pub steps: u64,
@@ -70,8 +68,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
     }
 
     // Fresh per-run state (this is the "reset"): a node-state map keyed by id and
-    // a freshly seeded PRNG. M1 never draws from the rng, but it is constructed
-    // and threaded through so randomness-bearing label forms slot in later.
+    // a freshly seeded PRNG shared by every flow-rate evaluation in fixed order.
     let mut node_states: BTreeMap<String, NodeState> = diagram
         .nodes
         .iter()
@@ -95,6 +92,16 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
         .into_iter()
         .collect();
     let mut recorder = RunRecorder::new(charted_ids.iter().cloned());
+    let mut flow_order: Vec<usize> = (0..diagram.connections.len()).collect();
+    flow_order.sort_by(|&left, &right| {
+        let left_conn = &diagram.connections[left];
+        let right_conn = &diagram.connections[right];
+        left_conn
+            .origin_id
+            .as_bytes()
+            .cmp(right_conn.origin_id.as_bytes())
+            .then_with(|| left_conn.id.as_bytes().cmp(right_conn.id.as_bytes()))
+    });
 
     // Step 0: baseline, no firing.
     for id in &charted_ids {
@@ -113,12 +120,13 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                 NodeState::Source(_) | NodeState::Drain(_) => None,
             })
             .collect();
-        let env = SnapshotEnv::new(&snapshot);
+        let env = SnapshotEnv::new(&snapshot, diagram.default_die);
 
         // Eligibility + stage. Source origins push into pools; pool origins are
         // pull requests from drains or target pools. Availability and free
         // capacity are read from `snapshot`, never from staged writes.
-        for conn in &diagram.connections {
+        for &conn_index in &flow_order {
+            let conn = &diagram.connections[conn_index];
             let rate = resolve_flow_rate(&conn.label, &env, &mut rng)?;
             match node_states.get(conn.origin_id.as_str()) {
                 Some(NodeState::Source(s)) => {
@@ -250,6 +258,7 @@ mod tests {
             version: 1,
             id: None,
             name: None,
+            default_die: None,
             nodes: vec![
                 Node::Pool(PoolNode {
                     id: "p".to_string(),

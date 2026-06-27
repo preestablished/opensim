@@ -175,8 +175,8 @@ mod tests {
 
     #[test]
     fn unresolvable_label_is_an_error() {
-        // A dice label is unsupported in M1 -> EngineError::Flow.
-        let bad = GOLDEN_INPUT.replace(r#""label": "1""#, r#""label": "D6""#);
+        // Bare dice need diagram.defaultDie.
+        let bad = GOLDEN_INPUT.replace(r#""label": "1""#, r#""label": "D""#);
         assert!(process(&bad).is_err());
     }
 

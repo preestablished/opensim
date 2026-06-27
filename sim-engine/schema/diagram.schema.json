@@ -19,6 +19,11 @@
       "type": "string",
       "description": "Optional human diagram name; ignored by the step semantic."
     },
+    "defaultDie": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Optional diagram-level default die faces used by bare dice labels such as 'D' or '2D'."
+    },
     "nodes": {
       "type": "array",
       "items": { "$ref": "#/$defs/node" }
@@ -143,8 +148,8 @@
     },
     "flowRateLabel": {
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]*|all)$",
-      "description": "Flow rate as a JSON string (not a number): either 'all' or non-negative-integer syntax with no leading zeros except the literal '0', no sign, and no fraction. Endpoint-sensitive validation rejects 'all' on source-to-pool connections and permits it on pull connections."
+      "pattern": "^(0|[1-9][0-9]*|all|([1-9][0-9]*)?D([1-9][0-9]*)?)$",
+      "description": "Flow rate as a JSON string (not a number): either 'all', non-negative-integer syntax, or a dice form '[count]D[faces]' with no leading zeros. Endpoint-sensitive validation rejects 'all' on source-to-pool connections and permits it on pull connections; dice labels are valid on every supported endpoint pair."
     }
   }
 }

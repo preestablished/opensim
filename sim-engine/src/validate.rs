@@ -12,10 +12,10 @@
 //!    cross-element uniqueness.
 //! 3. [`check_endpoints`] enforces the M1 referential constraints that pure JSON
 //!    Schema cannot express: every connection is `source -> pool`, `pool -> pool`,
-//!    or `pool -> drain`, `"all"` is valid only on pulls, self-loops are
-//!    rejected, capacity pools start below capacity, capacity pools have at most
-//!    one inbound resource connection, and each pool has at most one outbound
-//!    pull connection.
+//!    or `pool -> drain`, `"all"` is valid only on pulls, bare dice labels
+//!    require `defaultDie`, self-loops are rejected, capacity pools start below
+//!    capacity, capacity pools have at most one inbound resource connection, and
+//!    each pool has at most one outbound pull connection.
 //!
 //! ## Vendored schema
 //!
@@ -62,9 +62,10 @@ pub fn validate_schema(diagram: &Value) -> Result<(), EngineError> {
 
 /// Enforce the M1 endpoint constraints: each connection must be `source -> pool`,
 /// `pool -> pool`, or `pool -> drain`; `"all"` is valid only for pull
-/// connections; self-loops are rejected; capacity pools must start within
-/// capacity and have at most one inbound resource connection; and each pool can
-/// have at most one outbound pull connection.
+/// connections; bare dice labels require `defaultDie`; self-loops are rejected;
+/// capacity pools must start within capacity and have at most one inbound
+/// resource connection; and each pool can have at most one outbound pull
+/// connection.
 ///
 /// Collects every violation (rather than failing on the first) so a malformed
 /// diagram reports all its endpoint problems at once.
@@ -87,6 +88,13 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
     }
 
     for c in &diagram.connections {
+        if diagram.default_die.is_none() && dice_label_without_explicit_faces(&c.label) {
+            violations.push(format!(
+                "connection {}: bare dice label {:?} requires diagram.defaultDie",
+                c.id, c.label
+            ));
+        }
+
         let origin = diagram.nodes.iter().find(|n| n.id() == c.origin_id);
         let target = diagram.nodes.iter().find(|n| n.id() == c.target_id);
 
@@ -164,6 +172,22 @@ fn target_capacity(diagram: &Diagram, target_id: &str) -> Option<u64> {
     })
 }
 
+fn dice_label_without_explicit_faces(label: &str) -> bool {
+    let Some((count, faces)) = label.split_once('D') else {
+        return false;
+    };
+    if faces.is_empty() {
+        count.is_empty() || nonzero_decimal_without_leading_zero(count)
+    } else {
+        false
+    }
+}
+
+fn nonzero_decimal_without_leading_zero(value: &str) -> bool {
+    let mut chars = value.chars();
+    matches!(chars.next(), Some('1'..='9')) && chars.all(|c| c.is_ascii_digit())
+}
+
 /// Enforce that every node id is unique.
 ///
 /// JSON Schema cannot express cross-element uniqueness, so a diagram with two
@@ -196,10 +220,8 @@ pub fn check_unique_node_ids(diagram: &Diagram) -> Result<(), EngineError> {
 /// Enforce that every connection id is unique.
 ///
 /// As with node ids, JSON Schema cannot express this. Duplicate connection ids
-/// are low-impact in M1 (the engine iterates connections positionally rather
-/// than resolving them by id), but rejecting them keeps the contract honest and
-/// forward-compatible for any future feature that references a connection by id.
-/// Each duplicated id is reported once.
+/// are part of the deterministic dice draw order, so a duplicate would make the
+/// connection ordering ambiguous. Each duplicated id is reported once.
 pub fn check_unique_connection_ids(diagram: &Diagram) -> Result<(), EngineError> {
     let mut seen = BTreeSet::new();
     let mut duplicates = BTreeSet::new();
@@ -244,6 +266,7 @@ mod tests {
             version: 1,
             id: None,
             name: None,
+            default_die: None,
             nodes: Vec::new(),
             connections,
         }
@@ -293,6 +316,7 @@ mod tests {
             version: 1,
             id: None,
             name: None,
+            default_die: None,
             nodes,
             connections: Vec::new(),
         }
@@ -303,6 +327,7 @@ mod tests {
             version: 1,
             id: None,
             name: None,
+            default_die: None,
             nodes: vec![
                 source("src"),
                 pool("pool"),
@@ -311,6 +336,13 @@ mod tests {
                 drain("other_drain"),
             ],
             connections,
+        }
+    }
+
+    fn endpoint_diagram_with_default_die(connections: Vec<Connection>) -> Diagram {
+        Diagram {
+            default_die: Some(6),
+            ..endpoint_diagram(connections)
         }
     }
 
@@ -415,6 +447,41 @@ mod tests {
             ),
             other => panic!("expected Validation, got: {other:?}"),
         }
+    }
+
+    #[test]
+    fn bare_dice_labels_require_default_die() {
+        let d = endpoint_diagram(vec![
+            endpoint_conn("bare_one", "src", "pool", "D"),
+            endpoint_conn("bare_two", "other_pool", "pool", "2D"),
+            endpoint_conn("explicit", "pool", "drain", "D6"),
+        ]);
+
+        match check_endpoints(&d) {
+            Err(EngineError::Validation(v)) => {
+                assert_eq!(
+                    v.iter()
+                        .filter(|m| m.contains("requires diagram.defaultDie"))
+                        .count(),
+                    2,
+                    "only D and 2D require defaultDie: {v:?}"
+                );
+                assert!(v.iter().any(|m| m.contains("bare_one")), "got: {v:?}");
+                assert!(v.iter().any(|m| m.contains("bare_two")), "got: {v:?}");
+                assert!(!v.iter().any(|m| m.contains("explicit")), "got: {v:?}");
+            }
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bare_dice_labels_accept_default_die() {
+        let d = endpoint_diagram_with_default_die(vec![
+            endpoint_conn("bare_one", "src", "pool", "D"),
+            endpoint_conn("bare_two", "other_pool", "pool", "2D"),
+        ]);
+
+        assert!(check_endpoints(&d).is_ok());
     }
 
     #[test]

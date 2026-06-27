@@ -3,7 +3,7 @@
 //! Drives the full public API — `load` then `run` — and checks the golden tap &
 //! bucket result plus the step-index, determinism, and mode-rejection rules.
 
-use sim_engine::{load, run, EngineError, RunParams};
+use sim_engine::{load, load_value, run, EngineError, RunParams};
 
 /// The canonical tap & bucket diagram from sim-spec/docs/contract-m1.md.
 const TAP_AND_BUCKET: &str = r#"{
@@ -126,6 +126,26 @@ fn params(mode: &str, seed: u64, steps: u64) -> RunParams {
     }
 }
 
+fn run_fixture(fixture_json: &str) -> serde_json::Value {
+    let fixture: serde_json::Value = serde_json::from_str(fixture_json).unwrap();
+    let diagram = load_value(fixture["diagram"].clone()).unwrap();
+    let params: RunParams = serde_json::from_value(fixture["run"].clone()).unwrap();
+    let result = run(&diagram, params).unwrap();
+    serde_json::to_value(result).unwrap()
+}
+
+fn run_fixture_with_diagram(fixture_json: &str, diagram: serde_json::Value) -> serde_json::Value {
+    let fixture: serde_json::Value = serde_json::from_str(fixture_json).unwrap();
+    let diagram = load_value(diagram).unwrap();
+    let params: RunParams = serde_json::from_value(fixture["run"].clone()).unwrap();
+    let result = run(&diagram, params).unwrap();
+    serde_json::to_value(result).unwrap()
+}
+
+fn fixture_expect(fixture_json: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(fixture_json).unwrap()["expect"].clone()
+}
+
 #[test]
 fn golden_tap_and_bucket_run() {
     // The headline acceptance: run(tap & bucket, {quick, 0, 5}) -> pool [0..=5].
@@ -197,6 +217,70 @@ fn source_capacity_saturation_matches_sim_spec_golden() {
 }
 
 #[test]
+fn dice_d6_source_matches_sim_spec_golden() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/dice-d6-source.json");
+    assert_eq!(run_fixture(FIXTURE), fixture_expect(FIXTURE));
+}
+
+#[test]
+fn dice_2d6_source_matches_sim_spec_golden() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/dice-2d6-source.json");
+    assert_eq!(run_fixture(FIXTURE), fixture_expect(FIXTURE));
+}
+
+#[test]
+fn dice_bare_d_uses_diagram_default_die() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/dice-bare-d.json");
+    assert_eq!(run_fixture(FIXTURE), fixture_expect(FIXTURE));
+}
+
+#[test]
+fn dice_draw_order_two_pools_matches_sim_spec_golden() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/dice-draw-order-two-pools.json");
+    assert_eq!(run_fixture(FIXTURE), fixture_expect(FIXTURE));
+}
+
+#[test]
+fn dice_draw_order_mixed_matches_sim_spec_golden() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/dice-draw-order-mixed.json");
+    assert_eq!(run_fixture(FIXTURE), fixture_expect(FIXTURE));
+}
+
+#[test]
+fn dice_runs_are_deterministic_for_same_diagram_and_seed() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/dice-2d6-source.json");
+    assert_eq!(run_fixture(FIXTURE), run_fixture(FIXTURE));
+}
+
+#[test]
+fn dice_draw_order_two_pools_ignores_source_array_order() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/dice-draw-order-two-pools.json");
+    let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    let mut diagram = fixture["diagram"].clone();
+    diagram["nodes"].as_array_mut().unwrap().reverse();
+    diagram["connections"].as_array_mut().unwrap().reverse();
+
+    assert_eq!(
+        run_fixture_with_diagram(FIXTURE, diagram),
+        fixture_expect(FIXTURE)
+    );
+}
+
+#[test]
+fn dice_draw_order_mixed_is_global_across_endpoint_categories() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/dice-draw-order-mixed.json");
+    let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    let mut diagram = fixture["diagram"].clone();
+    diagram["nodes"].as_array_mut().unwrap().reverse();
+    diagram["connections"].as_array_mut().unwrap().reverse();
+
+    assert_eq!(
+        run_fixture_with_diagram(FIXTURE, diagram),
+        fixture_expect(FIXTURE)
+    );
+}
+
+#[test]
 fn bathtub_output_is_identical_for_any_seed() {
     let diagram = load(BATHTUB_GROWTH).unwrap();
     let a = run(&diagram, params("quick", 0, 5)).unwrap();
@@ -226,7 +310,8 @@ fn steps_zero_records_only_the_baseline() {
 
 #[test]
 fn output_is_identical_for_any_seed() {
-    // M1 has no randomness: the seed must not affect the output.
+    // Fixed-rate diagrams never draw from the PRNG, so their output is
+    // seed-independent.
     let diagram = load(TAP_AND_BUCKET).unwrap();
     let a = run(&diagram, params("quick", 0, 5)).unwrap();
     let b = run(&diagram, params("quick", 999_999, 5)).unwrap();

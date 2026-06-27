@@ -37,6 +37,13 @@ pub struct Diagram {
     /// Optional human diagram name; ignored by the step semantic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Optional default die faces used by bare dice labels like `D` or `2D`.
+    #[serde(
+        rename = "defaultDie",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_die: Option<u32>,
     /// All nodes in the diagram.
     pub nodes: Vec<Node>,
     /// All connections in the diagram.

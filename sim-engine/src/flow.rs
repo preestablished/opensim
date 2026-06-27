@@ -4,9 +4,9 @@
 //! encodes its flow rate. sim-expression owns the label grammar, so
 //! [`resolve_flow_rate`] does **not** parse the label here — it calls
 //! [`sim_expression::evaluate_flow_rate`], passing the run's injected
-//! [`Environment`] and [`Rng`]. M1's fixed and `"all"` label forms read neither
-//! the env nor the rng, but the call site passes them already so later label
-//! forms (node references, dice) slot in without a signature change.
+//! [`Environment`] and [`Rng`]. Fixed and `"all"` label forms read neither the
+//! env nor the rng; dice labels consume the rng, and bare dice labels read the
+//! default die from the env.
 //!
 //! A label that sim-expression cannot resolve surfaces as
 //! [`EngineError::Flow`] (via the `From<LabelError>` impl), never as a panic. In
@@ -23,7 +23,7 @@ use crate::error::EngineError;
 /// per executed step. `FlowRate::All` is endpoint-sensitive: validation rejects
 /// it for source-to-pool pushes, and pull connections turn it into the origin
 /// pool's full start-of-step snapshot value. `env` and `rng` are forwarded
-/// verbatim to sim-expression; M1 reads neither.
+/// verbatim to sim-expression.
 ///
 /// Returns [`EngineError::Flow`] if the label is not resolvable (the `?`
 /// converts the underlying `LabelError`).
@@ -44,11 +44,10 @@ mod tests {
     use crate::error::EngineError;
     use crate::rng::SeededRng;
 
-    /// Resolve `label` through the real injected env/rng types (M1 reads neither,
-    /// but this exercises the actual call wiring the engine will use).
+    /// Resolve `label` through the real injected env/rng types.
     fn resolve(label: &str) -> Result<FlowRate, EngineError> {
         let snapshot: BTreeMap<String, u64> = BTreeMap::new();
-        let env = SnapshotEnv::new(&snapshot);
+        let env = SnapshotEnv::new(&snapshot, None);
         let mut rng = SeededRng::new(0);
         resolve_flow_rate(label, &env, &mut rng)
     }
@@ -75,9 +74,8 @@ mod tests {
 
     #[test]
     fn malformed_label_surfaces_as_engine_error_not_panic() {
-        // A dice form is unsupported in M1; sim-expression rejects it. It must
-        // come back as EngineError::Flow, not a panic.
-        let err = resolve("D6").unwrap_err();
+        // A malformed label must come back as EngineError::Flow, not a panic.
+        let err = resolve("nonsense").unwrap_err();
         assert!(
             matches!(err, EngineError::Flow(_)),
             "expected EngineError::Flow, got: {err:?}"

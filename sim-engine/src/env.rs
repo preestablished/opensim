@@ -5,11 +5,9 @@
 //! It is the read-only view a label/expression evaluation reaches the
 //! surrounding simulation state through.
 //!
-//! M1's fixed-integer and `"all"` label forms reference neither a node value nor
-//! the default die, so this environment is not read by the current label grammar.
-//! It is still threaded through because it is part of the frozen API surface the
-//! engine evaluates labels against: later forms (node-value references, the
-//! bare-`D` default die) slot in without an API change.
+//! Fixed-integer and `"all"` labels do not read the environment. Bare dice
+//! labels (`D`, `2D`) read the diagram-level default die through it, while later
+//! expression forms can read node values from the same start-of-step snapshot.
 
 use std::collections::BTreeMap;
 
@@ -26,12 +24,17 @@ use sim_expression::Environment;
 pub struct SnapshotEnv<'a> {
     /// Node id -> current integer value (the committed snapshot).
     values: &'a BTreeMap<String, u64>,
+    /// Diagram-level default die faces for bare dice labels.
+    default_die: Option<u32>,
 }
 
 impl<'a> SnapshotEnv<'a> {
     /// Wrap a borrowed node-value snapshot as an [`Environment`].
-    pub fn new(values: &'a BTreeMap<String, u64>) -> Self {
-        SnapshotEnv { values }
+    pub fn new(values: &'a BTreeMap<String, u64>, default_die: Option<u32>) -> Self {
+        SnapshotEnv {
+            values,
+            default_die,
+        }
     }
 }
 
@@ -46,8 +49,7 @@ impl Environment for SnapshotEnv<'_> {
     }
 
     fn default_die(&self) -> Option<u32> {
-        // M1 defines no default die (the dice form lands in a later milestone).
-        None
+        self.default_die
     }
 }
 
@@ -65,7 +67,7 @@ mod tests {
     #[test]
     fn node_value_returns_known_value_as_f64() {
         let s = snapshot();
-        let env = SnapshotEnv::new(&s);
+        let env = SnapshotEnv::new(&s, None);
         assert_eq!(env.node_value("pool"), Some(3.0));
         assert_eq!(env.node_value("other"), Some(0.0));
     }
@@ -73,21 +75,21 @@ mod tests {
     #[test]
     fn node_value_is_none_for_unknown_id() {
         let s = snapshot();
-        let env = SnapshotEnv::new(&s);
+        let env = SnapshotEnv::new(&s, None);
         assert_eq!(env.node_value("ghost"), None);
     }
 
     #[test]
-    fn default_die_is_none_in_m1() {
+    fn default_die_returns_configured_value() {
         let s = snapshot();
-        let env = SnapshotEnv::new(&s);
-        assert_eq!(env.default_die(), None);
+        let env = SnapshotEnv::new(&s, Some(6));
+        assert_eq!(env.default_die(), Some(6));
     }
 
     #[test]
     fn usable_through_the_environment_trait_object() {
         let s = snapshot();
-        let env = SnapshotEnv::new(&s);
+        let env = SnapshotEnv::new(&s, None);
         let dynenv: &dyn Environment = &env;
         assert_eq!(dynenv.node_value("pool"), Some(3.0));
         assert_eq!(dynenv.default_die(), None);
@@ -96,7 +98,7 @@ mod tests {
     #[test]
     fn empty_snapshot_reads_as_all_none() {
         let s: BTreeMap<String, u64> = BTreeMap::new();
-        let env = SnapshotEnv::new(&s);
+        let env = SnapshotEnv::new(&s, None);
         assert_eq!(env.node_value("pool"), None);
     }
 }

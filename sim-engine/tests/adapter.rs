@@ -183,6 +183,6 @@ fn output_is_seed_independent_at_the_boundary() {
     assert!(seed_0.success && seed_big.success);
     assert_eq!(
         seed_0.stdout, seed_big.stdout,
-        "M1 has no randomness: stdout must be identical across seeds"
+        "fixed-rate stdout must be identical across seeds"
     );
 }
