@@ -8,8 +8,9 @@ public API. Read this before adding a form.
 
 1. **One form at a time, in lockstep with `sim-engine`.** Add a grammar form
    only when a milestone actually needs it. Do not pre-build forms "because the
-   grammar has them." Milestone 1 ships exactly one form (the fixed integer
-   rate); everything else is deferred (see the list below).
+   grammar has them." The current crate ships fixed integer rates and the
+   lowercase `all` flow-rate form; everything else is deferred (see the list
+   below).
 
 2. **The public API stays stable across additions.** The frozen names —
    `evaluate_flow_rate`, `FlowRate`, `Environment`, `Rng`, and `LabelError` —
@@ -26,12 +27,13 @@ public API. Read this before adding a form.
      adding variants does not break downstream `match`es.
 
 3. **No speculative scaffolding, no half-parsing.** Until a form is implemented,
-   its syntax is *rejected*, not partially recognized. The M1 tokenizer has no
-   grammar knowledge, so a deferred form surfaces as a generic
-   `LabelError::Parse`, never a partially-built AST. Do not add placeholder
-   tokens, AST variants, or evaluator arms for forms you are not implementing in
-   the same change. (`LabelError::UnsupportedForm` exists for the *later*
-   milestones that choose to recognize a specific form and reject it by name.)
+   its syntax is *rejected*, not partially recognized. The tokenizer currently
+   recognizes only integer literals and exact lowercase `all`, so other deferred
+   forms surface as generic `LabelError::Parse`, never a partially-built AST. Do
+   not add placeholder tokens, AST variants, or evaluator arms for forms you are
+   not implementing in the same change. (`LabelError::UnsupportedForm` exists
+   for the *later* milestones that choose to recognize a specific form and
+   reject it by name.)
 
 4. **Every form lands with tests.** Cover the new form's valid cases and its
    malformed/edge cases (each must `Err` cleanly — evaluation never panics).
@@ -57,6 +59,11 @@ of `README.md`). The public value type is `FlowRate`: existing fixed-rate
 labels return `FlowRate::Fixed(i64)`, and broader resource-flow forms are added
 as variants without changing `evaluate_flow_rate` again.
 
+Cross-repo rollout is ordered: land the `sim-expression` `FlowRate` contract
+first, then update `sim-engine/src/flow.rs` to consume `FlowRate::Fixed(i64)`
+and `FlowRate::All`. `sim-expression` only classifies `All`; `sim-engine`
+resolves it against origin pool availability.
+
 ## Deferred grammar forms (future milestones)
 
 These are defined in the platform's shared label-grammar design spec
@@ -75,7 +82,6 @@ Resource-connection (flow-rate) forms:
 - **Interval** — `x|y` (e.g. `1|4`, `D6|3`): move `x` once every `y` steps;
   carries per-connection countdown state.
 - **Multiplier** — `x*y` (e.g. `3*D3`): repeat a draw `x` times and sum.
-- **All** — `all`: move all available resources in one step.
 - **Description prefix** — `description: label` (e.g. `damage: D3`): the part
   after `:` is the actual rate.
 
@@ -103,9 +109,9 @@ Once forms beyond the fixed rate exist, the intent is a **shared
 label-conformance fixture set** — `label string → expected value` cases —
 co-developed with the `sim-spec` repository, so that `sim-expression` and any
 other conforming evaluator are checked against the same golden corpus (mirroring
-how `sim-spec` already conformance-tests diagram behavior). M1 has no such
-fixtures yet; the crate's own unit and integration tests stand in until the
-shared corpus exists.
+how `sim-spec` already conformance-tests diagram behavior). No shared fixture
+corpus has landed yet; the crate's own unit and integration tests stand in
+until the shared corpus exists.
 
 ## Quality gates
 

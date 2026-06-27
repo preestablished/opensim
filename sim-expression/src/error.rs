@@ -15,9 +15,9 @@ use std::fmt;
 
 /// An error produced while turning a connection label into a flow rate.
 ///
-/// The variants cover the three failure modes the Milestone 1 surface can
-/// produce. Each carries a human-readable detail string describing the specific
-/// offending input.
+/// The variants cover the public failure modes evaluation can produce. Each
+/// carries a human-readable detail string describing the specific offending
+/// input.
 ///
 /// The detail `String` is for display only — it is **not** a stable or
 /// machine-parseable field. Callers should match on the variant, not the text,
@@ -37,8 +37,9 @@ pub enum LabelError {
     /// supported — it is deferred to a later milestone rather than half-parsed.
     ///
     /// Example: dice (`"D6"`), percentages (`"20%"`), intervals. Note that this
-    /// variant is **not produced in Milestone 1**: M1's tokenizer has no grammar
-    /// knowledge, so such inputs surface as [`Parse`](LabelError::Parse) instead.
+    /// variant is **not produced by current flow-rate evaluation**: the tokenizer
+    /// only recognizes integer literals and exact lowercase `all`, so other
+    /// deferred forms surface as [`Parse`](LabelError::Parse) instead.
     /// `UnsupportedForm` is reserved for later milestones that recognize a
     /// specific deferred form and reject it by name.
     UnsupportedForm(String),
@@ -47,9 +48,9 @@ pub enum LabelError {
     /// whose magnitude does not fit the supported range, or (in a later
     /// milestone) a value where a non-negative rate is required.
     ///
-    /// Example: a digit run larger than `i64::MAX`. Note that in Milestone 1 a
-    /// signed input such as `"-3"` surfaces as [`Parse`](LabelError::Parse), not
-    /// `OutOfRange`, because the M1 tokenizer does not tokenize a sign.
+    /// Example: a digit run larger than `i64::MAX`. Note that a signed input
+    /// such as `"-3"` surfaces as [`Parse`](LabelError::Parse), not
+    /// `OutOfRange`, because the tokenizer does not tokenize a sign.
     OutOfRange(String),
 }
 

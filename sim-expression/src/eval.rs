@@ -15,7 +15,7 @@
 //!   integer are [`LabelError::Parse`]; an integer magnitude that overflows
 //!   `i64` is [`LabelError::OutOfRange`].
 //!
-//! ## Which error variants are reachable in M1
+//! ## Which error variants are reachable now
 //!
 //! The error model defines three variants, but current flow-rate evaluation only
 //! *produces* two of them. Because the tokenizer has narrow grammar knowledge,
@@ -25,10 +25,10 @@
 //! deliberate: the bootstrap spec forbids *half-parsing* deferred forms just to
 //! label them. Consequently:
 //!
-//! - [`LabelError::OutOfRange`] is reached only by integer overflow in M1.
+//! - [`LabelError::OutOfRange`] is reached only by integer overflow.
 //! - [`LabelError::UnsupportedForm`] is defined for the frozen API but is **not
-//!   produced** in M1; it is reserved for later milestones that recognize a
-//!   specific deferred form and reject it by name.
+//!   produced** by current flow-rate evaluation; it is reserved for later
+//!   milestones that recognize a specific deferred form and reject it by name.
 //!
 //! # Determinism
 //!
@@ -56,7 +56,7 @@ pub enum FlowRate {
 /// Evaluate a connection `label` into its flow rate.
 ///
 /// This is the frozen public entry point. See the [module docs](self) for the
-/// full Milestone 1 semantics and error behavior.
+/// full flow-rate semantics and error behavior.
 ///
 /// `env` and `rng` are part of the frozen signature but unused by the current
 /// fixed-integer and `all` forms; later grammar forms read them without
@@ -67,8 +67,8 @@ pub enum FlowRate {
 /// ```
 /// use sim_expression::{evaluate_flow_rate, Environment, FlowRate, Rng};
 ///
-/// // A downstream caller supplies its own Environment and Rng. M1's
-/// // fixed-integer form reads neither, so these minimal stubs suffice.
+/// // A downstream caller supplies its own Environment and Rng. Current
+/// // fixed-integer and all forms read neither, so these minimal stubs suffice.
 /// struct NoEnv;
 /// impl Environment for NoEnv {
 ///     fn node_value(&self, _id: &str) -> Option<f64> { None }
@@ -82,6 +82,7 @@ pub enum FlowRate {
 /// let mut rng = NoRng;
 /// assert_eq!(evaluate_flow_rate("13", &NoEnv, &mut rng), Ok(FlowRate::Fixed(13)));
 /// assert_eq!(evaluate_flow_rate("", &NoEnv, &mut rng), Ok(FlowRate::Fixed(1))); // absent -> default 1
+/// assert_eq!(evaluate_flow_rate("all", &NoEnv, &mut rng), Ok(FlowRate::All));
 /// assert!(evaluate_flow_rate("D6", &NoEnv, &mut rng).is_err());
 /// ```
 pub fn evaluate_flow_rate(
@@ -89,9 +90,9 @@ pub fn evaluate_flow_rate(
     env: &impl Environment,
     rng: &mut impl Rng,
 ) -> Result<FlowRate, LabelError> {
-    // M1's fixed-integer form reads neither input; bind them so the public
-    // signature keeps the documented `env`/`rng` names without an unused-var
-    // warning. Later forms replace this with real reads.
+    // Current fixed-integer and all forms read neither input; bind them so the
+    // public signature keeps the documented `env`/`rng` names without an
+    // unused-var warning. Later forms replace this with real reads.
     let _ = (env, rng);
 
     let tokens = tokenize(label)?;
@@ -99,7 +100,7 @@ pub fn evaluate_flow_rate(
     Ok(eval(&expr))
 }
 
-/// Parse a token slice into the M1 AST.
+/// Parse a token slice into the flow-rate AST.
 ///
 /// An empty slice (absent/empty/whitespace-only label) yields the default rate.
 /// Exactly one integer token yields that fixed rate; exactly one `all` token
@@ -113,13 +114,13 @@ fn parse(tokens: &[Token]) -> Result<Expr, LabelError> {
         [Token::Integer(n)] => Ok(Expr::FixedRate(*n)),
         [Token::All] => Ok(Expr::All),
         _ => Err(LabelError::Parse(format!(
-            "expected a single integer flow rate, found {} tokens",
+            "expected a single flow-rate form, found {} tokens",
             tokens.len()
         ))),
     }
 }
 
-/// Evaluate an AST node to its flow rate. Pure; reads no external state in M1.
+/// Evaluate an AST node to its flow rate. Pure; reads no external state.
 fn eval(expr: &Expr) -> FlowRate {
     match *expr {
         Expr::FixedRate(n) => FlowRate::Fixed(n),
@@ -208,9 +209,9 @@ mod tests {
     }
 
     #[test]
-    fn negative_and_deferred_forms_are_parse_errors_in_m1() {
-        // Signs and deferred forms are not tokenized in M1, so they surface as
-        // generic Parse errors rather than OutOfRange/UnsupportedForm.
+    fn negative_and_deferred_forms_are_parse_errors() {
+        // Signs and deferred forms are not tokenized, so they surface as generic
+        // Parse errors rather than OutOfRange/UnsupportedForm.
         for bad in ["-3", "D6", "20%", "1|3", "2*3", "1:2"] {
             assert!(
                 matches!(eval_label(bad), Err(LabelError::Parse(_))),
@@ -250,7 +251,7 @@ mod tests {
             evaluate_flow_rate("all", &TestEnv, &mut rng_a),
             Ok(FlowRate::All)
         );
-        // ...and the RNG is never drawn from by M1's fixed-integer form.
+        // ...and the RNG is never drawn from by current deterministic forms.
         assert_eq!(rng_a.draws, 0);
         assert_eq!(rng_b.draws, 1_000);
     }
