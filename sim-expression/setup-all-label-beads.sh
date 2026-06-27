@@ -2,10 +2,14 @@
 # Project: sim-expression
 # Change: Add `all` flow-rate label form and widen flow-rate return contract
 # Generated: 2026-06-27
+#
+# Ralph-oriented graph:
+# - The setup-only analysis/design work is captured and closed up front.
+# - Every open implementation bead is expected to leave the branch green.
+# - No bead intentionally commits failing tests or a half-implemented AST state.
 
 set -e
 
-# Initialize beads if needed
 if [ ! -d ".beads" ]; then
     bd init
 fi
@@ -13,9 +17,9 @@ fi
 echo "Creating sim-expression all-label change beads..."
 
 # ========================================
-# Parent epic - every task below is parented to it (--parent "$EPIC").
-# The epic is an organizational rollup only. Do not add blocking deps to or
-# from it; ordering edges below are between task beads only.
+# Parent epic - organizational rollup only.
+# Do not add blocking deps to or from it; ordering edges below are between
+# child task beads only.
 # ========================================
 
 EPIC=$(bd create "Epic: Add all flow-rate label form to sim-expression" \
@@ -27,133 +31,83 @@ EPIC=$(bd create "Epic: Add all flow-rate label form to sim-expression" \
 bd update "$EPIC" --status in_progress
 
 # ========================================
-# Phase 1: Analysis & preparation
+# Setup decisions already completed by this script.
+# These are closed so /ralph starts with executable, reviewable work.
 # ========================================
 
 ANALYZE_PIPELINE=$(bd create "Analyze current fixed-rate pipeline and downstream flow.rs seam" \
   -p 0 \
   -l analysis \
   --parent "$EPIC" \
-  --description "Inspect src/token.rs, src/ast.rs, src/eval.rs, src/error.rs, src/lib.rs, tests/flow_rate.rs, README.md, CONTRIBUTING.md, ~/docs/simulation/05-labels-and-expressions.md, ~/docs/simulation/03-nodes.md, and ../sim-engine/src/flow.rs. Record the current tokenizer -> AST -> evaluator split, the existing \`Expr::FixedRate(i64)\` node, the current \`evaluate_flow_rate -> Result<i64, LabelError>\` seam, and the downstream \`resolve_flow_rate\` dependency. Note that local docs/specs and docs/adr directories do not exist in this crate; the authoritative design docs are under ~/docs/simulation/. Reservation: read-only analysis, no code files." \
+  --description "Setup artifact only. Analysis is captured in this bead's notes so /ralph does not need a read-only branch." \
+  --notes "Current pipeline: src/token.rs tokenizes integer literals; src/ast.rs has Expr::FixedRate(i64); src/eval.rs parses empty input as default 1 and returns Result<i64, LabelError>; tests/flow_rate.rs covers public fixed-rate behavior; downstream ../sim-engine/src/flow.rs calls evaluate_flow_rate directly from resolve_flow_rate and currently returns Result<i64, EngineError>. No in-repo docs/specs or docs/adr exist; authoritative docs are ~/docs/simulation/05-labels-and-expressions.md and ~/docs/simulation/03-nodes.md." \
   --silent)
+bd close "$ANALYZE_PIPELINE" --reason "Analysis captured during setup; no Ralph branch needed."
 
 DECIDE_CONTRACT=$(bd create "Decide and document the FlowRate return contract and casing policy" \
   -p 0 \
   -l design \
   --parent "$EPIC" \
-  --description "Make the public API decision before implementation. Recommended contract: add a public \`FlowRate\` enum with \`Fixed(i64)\` and \`All\` variants, then change \`evaluate_flow_rate(label, env, rng)\` to return \`Result<FlowRate, LabelError>\` without changing the env/rng parameters. Explicitly reject sentinels such as \`i64::MAX\`. Decide the keyword policy: accept lowercase \`all\` and surrounding whitespace such as \`\" all \"\`; reject \`All\`, \`ALL\`, and any mixed token forms such as \`all 1\`, \`1 all\`, or \`allx\` as \`LabelError::Parse\`. Capture that sim-engine resolves \`FlowRate::All\` against origin pool availability after this crate lands. Reservation: design notes only; implementation follows in later beads." \
+  --description "Setup artifact only. The design decision is captured in this bead's design field so /ralph starts with implementation work." \
+  --design "Decision: expose a public FlowRate enum and change evaluate_flow_rate(label, env, rng) to return Result<FlowRate, LabelError> while keeping the env/rng parameters unchanged. FlowRate has Fixed(i64) and All variants. Fixed labels keep existing semantics: absent/empty/whitespace => Fixed(1), digit runs => Fixed(n), signed/dice/multi-token/malformed => Parse, overflow => OutOfRange. The all form is lowercase-only; surrounding whitespace is accepted, but All/ALL/mixed-token/adjacent identifier forms are Parse errors. sim-expression only classifies All; sim-engine resolves it against origin pool availability in the next cross-repo step. Reject sentinel approaches such as i64::MAX." \
   --silent)
-bd dep add "$DECIDE_CONTRACT" "$ANALYZE_PIPELINE"
+bd close "$DECIDE_CONTRACT" --reason "Contract and casing policy captured during setup."
 
-ADD_CONTRACT_TESTS=$(bd create "Add API contract tests for FlowRate fixed values and all keyword behavior" \
+# ========================================
+# Phase 1: Public contract, preserving existing behavior.
+# ========================================
+
+INTRODUCE_FLOW_RATE=$(bd create "Introduce FlowRate return type and update fixed-rate API tests" \
   -p 0 \
-  -l prep,testing \
+  -l impl,api,testing \
   --parent "$EPIC" \
-  --description "Update tests/flow_rate.rs first to describe the intended public surface: import \`FlowRate\`; have helpers return \`Result<FlowRate, LabelError>\`; assert absent/empty/whitespace returns \`FlowRate::Fixed(1)\`; fixed integer labels return \`FlowRate::Fixed(n)\`; lowercase \`all\` and \`\" all \"\` return \`FlowRate::All\`; \`All\`, \`ALL\`, mixed-token labels, signed labels, dice forms, and malformed input return \`LabelError::Parse\`; integer overflow remains \`LabelError::OutOfRange\`; evaluating fixed labels and \`all\` never draws from Rng. These tests may fail until implementation beads land. Reservation: tests/flow_rate.rs." \
+  --description "Green Ralph slice. Implement the public FlowRate return contract for existing fixed-rate behavior only. In src/eval.rs, define public FlowRate with Fixed(i64) and All variants; change evaluate_flow_rate(label, env, rng) to return Result<FlowRate, LabelError> while keeping env/rng parameters unchanged; map all existing fixed-rate outcomes to FlowRate::Fixed(n). Re-export FlowRate from src/lib.rs. Update tests/flow_rate.rs and src/eval.rs tests so current fixed-rate behavior passes with FlowRate::Fixed: absent/empty/whitespace => Fixed(1); digit runs => Fixed(n); signed/dice/multi-token/malformed => Parse; overflow => OutOfRange; no RNG draws. Do not implement lowercase all parsing in this bead. Acceptance: cargo fmt --check, cargo test, cargo clippy --all-targets -- -D warnings all pass. Reservation: src/eval.rs, src/lib.rs, tests/flow_rate.rs." \
   --silent)
-bd dep add "$ADD_CONTRACT_TESTS" "$DECIDE_CONTRACT"
+bd dep add "$INTRODUCE_FLOW_RATE" "$DECIDE_CONTRACT"
 
 # ========================================
-# Phase 2: Public contract implementation
+# Phase 2: `all` grammar implementation, end to end.
 # ========================================
 
-INTRODUCE_FLOW_RATE=$(bd create "Introduce public FlowRate enum and widen evaluate_flow_rate return type" \
+IMPLEMENT_ALL=$(bd create "Implement lowercase all flow-rate form end to end" \
   -p 0 \
-  -l impl,api \
+  -l impl,grammar,testing \
   --parent "$EPIC" \
-  --description "In src/eval.rs, define the public return type \`FlowRate { Fixed(i64), All }\` (or an equivalent agreed richer type from the design bead) with derives suitable for tests and downstream matching. Change \`evaluate_flow_rate\` to return \`Result<FlowRate, LabelError>\`, while keeping the \`label\`, \`env\`, and \`rng\` parameters unchanged. Initially map existing fixed-rate AST results to \`FlowRate::Fixed(n)\`. Re-export \`FlowRate\` from src/lib.rs. Update doctests in src/eval.rs enough to compile with the widened type. Do not implement \`all\` parsing in this bead. Reservation: src/eval.rs, src/lib.rs." \
+  --description "Green Ralph slice. Implement the lowercase all flow-rate form end to end in one iteration so main stays green. In src/token.rs, recognize exactly lowercase all as a narrow keyword while preserving integer tokenization and whitespace skipping; reject All, ALL, allx, xall, and unrelated identifiers as LabelError::Parse. In src/ast.rs, add Expr::All alongside Expr::FixedRate(i64). In src/eval.rs, parse exactly one all token to Expr::All and evaluate it to FlowRate::All without reading Environment, Rng, or origin pool availability. Reject mixed-token forms such as all 1, 1 all, and all all as Parse. Add/update tokenizer, parser/evaluator, and public integration tests for all, surrounding whitespace, casing variants, mixed forms, fixed-rate regressions, and no RNG draws. Acceptance: cargo fmt --check, cargo test, cargo clippy --all-targets -- -D warnings all pass. Reservation: src/token.rs, src/ast.rs, src/eval.rs, tests/flow_rate.rs." \
   --silent)
-bd dep add "$INTRODUCE_FLOW_RATE" "$ADD_CONTRACT_TESTS"
-
-UPDATE_INTERNAL_FIXED_TESTS=$(bd create "Update existing fixed-rate unit tests for the widened FlowRate API" \
-  -p 1 \
-  -l testing \
-  --parent "$EPIC" \
-  --description "Update in-module tests in src/eval.rs and any fixed-rate assertions that still expect bare \`i64\`. Preserve all existing fixed-integer behavior: absent/empty/whitespace -> \`FlowRate::Fixed(1)\`; \`0\` through \`i64::MAX\` -> \`FlowRate::Fixed(n)\`; negative, dice, signs, multi-token labels, and trailing garbage remain parse errors; overflow remains out-of-range. Keep the seed-independence / no-Rng-draw tests. Reservation: src/eval.rs tests only." \
-  --silent)
-bd dep add "$UPDATE_INTERNAL_FIXED_TESTS" "$INTRODUCE_FLOW_RATE"
+bd dep add "$IMPLEMENT_ALL" "$INTRODUCE_FLOW_RATE"
 
 # ========================================
-# Phase 3: `all` grammar implementation
+# Phase 3: Documentation.
 # ========================================
 
-TOKENIZE_ALL=$(bd create "Recognize lowercase all in the tokenizer without accepting other identifiers" \
-  -p 0 \
-  -l impl,grammar \
-  --parent "$EPIC" \
-  --description "In src/token.rs, add the minimal lexical support needed for the lowercase \`all\` keyword. Follow the existing grammar-light split: either add a dedicated \`Token::All\` or otherwise keep recognition explicit and narrow. Whitespace continues to be skipped. Reject \`All\`, \`ALL\`, \`allx\`, \`xall\`, and other identifiers as \`LabelError::Parse\`. Add tokenizer unit tests for lowercase \`all\`, surrounding whitespace, casing variants, adjacent junk, and coexistence with integer tokenization. Do not add tokens for dice, percentages, intervals, modifiers, ranges, triggers, descriptions, or functions. Reservation: src/token.rs." \
-  --silent)
-bd dep add "$TOKENIZE_ALL" "$INTRODUCE_FLOW_RATE"
-bd dep add "$TOKENIZE_ALL" "$UPDATE_INTERNAL_FIXED_TESTS"
-
-ADD_AST_ALL=$(bd create "Add Expr::All and parser handling for exactly one all token" \
-  -p 0 \
-  -l impl,grammar \
-  --parent "$EPIC" \
-  --description "In src/ast.rs, add \`Expr::All\` alongside the existing real fixed-rate variant \`Expr::FixedRate(i64)\`. In src/eval.rs parser logic, accept exactly one all token as \`Expr::All\`; keep an empty token slice as default fixed rate 1; keep exactly one integer as \`Expr::FixedRate(n)\`; reject multiple tokens and mixed forms like \`all 1\`, \`1 all\`, and \`all all\` as \`LabelError::Parse\`. Add focused unit tests for AST derives and parser/evaluator behavior. Reservation: src/ast.rs, src/eval.rs." \
-  --silent)
-bd dep add "$ADD_AST_ALL" "$TOKENIZE_ALL"
-
-EVALUATE_ALL=$(bd create "Evaluate Expr::All to FlowRate::All without reading env or rng" \
-  -p 0 \
-  -l impl \
-  --parent "$EPIC" \
-  --description "Complete src/eval.rs so \`Expr::All\` evaluates to \`FlowRate::All\`. Confirm this classification does not inspect origin pool availability, Environment, or Rng; concrete saturation belongs in sim-engine after this crate lands. Keep fixed integer evaluation unchanged except for wrapping in \`FlowRate::Fixed\`. Update examples and comments that still say the result is a bare \`i64\`. Reservation: src/eval.rs." \
-  --silent)
-bd dep add "$EVALUATE_ALL" "$ADD_AST_ALL"
-
-# ========================================
-# Phase 4: Documentation and public surface cleanup
-# ========================================
-
-UPDATE_CRATE_DOCS=$(bd create "Update public docs for FlowRate and the all return contract" \
+UPDATE_DOCS=$(bd create "Update public docs and error docs for FlowRate and all" \
   -p 1 \
   -l docs \
   --parent "$EPIC" \
-  --description "Update crate docs in src/lib.rs, module docs in src/eval.rs, README.md, and CONTRIBUTING.md to describe the widened public surface: \`evaluate_flow_rate -> Result<FlowRate, LabelError>\`, \`FlowRate::Fixed(i64)\`, and \`FlowRate::All\`. Replace M1-only statements saying the public API shape cannot change or only returns i64. Document lowercase-only \`all\`, surrounding whitespace acceptance, casing rejection, no env/rng use, and the cross-repo rollout order: land sim-expression first, then update sim-engine/src/flow.rs to consume the new contract. Reservation: src/lib.rs, src/eval.rs docs, README.md, CONTRIBUTING.md." \
+  --description "Green Ralph docs slice. Update crate docs in src/lib.rs, module docs/examples in src/eval.rs, README.md, CONTRIBUTING.md, and src/error.rs comments to describe evaluate_flow_rate -> Result<FlowRate, LabelError>, FlowRate::Fixed(i64), and FlowRate::All. Replace M1-only statements saying the public API shape cannot change or only returns i64. Document lowercase-only all, surrounding whitespace acceptance, casing/mixed-token rejection as Parse, no env/rng use, and the cross-repo rollout order: land sim-expression first, then update sim-engine/src/flow.rs to consume FlowRate. Remove all from the deferred/unsupported form list. Acceptance: cargo fmt --check, cargo test, and RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps pass. Reservation: src/lib.rs, src/eval.rs, src/error.rs, README.md, CONTRIBUTING.md." \
   --silent)
-bd dep add "$UPDATE_CRATE_DOCS" "$EVALUATE_ALL"
-
-UPDATE_ERROR_DOCS=$(bd create "Clarify LabelError docs now that all is supported" \
-  -p 2 \
-  -l docs \
-  --parent "$EPIC" \
-  --description "Update src/error.rs comments and relevant README text so \`all\` is no longer described as a deferred or unsupported flow-rate form. Document that unsupported/malformed casing and mixed-token uses of \`all\` remain \`LabelError::Parse\`; \`UnsupportedForm\` is still not produced for lowercase \`all\`. Keep the error variant names and Display behavior unchanged unless a test demonstrates a necessary wording-only update. Reservation: src/error.rs, README.md." \
-  --silent)
-bd dep add "$UPDATE_ERROR_DOCS" "$EVALUATE_ALL"
+bd dep add "$UPDATE_DOCS" "$IMPLEMENT_ALL"
 
 # ========================================
-# Phase 5: Validation
+# Phase 4: Final validation and handoff.
 # ========================================
 
-RUN_REGRESSION=$(bd create "Run full sim-expression regression gates after all-label implementation" \
+RUN_GATES=$(bd create "Run final all-label gates and record results" \
   -p 0 \
   -l testing,validation \
   --parent "$EPIC" \
-  --description "Run and fix issues from the crate gates: \`cargo fmt --check\`, \`cargo test\`, \`cargo clippy --all-targets -- -D warnings\`, and \`RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps\`. Verify fixed-integer behavior is unchanged, lowercase \`all\` returns \`FlowRate::All\`, invalid casing/mixed forms error cleanly, and no tests depend on origin pool availability. Reservation: whole crate during validation." \
+  --description "Final validation slice, not an unbounded cleanup task. Run cargo fmt --check, cargo test, cargo clippy --all-targets -- -D warnings, and RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps after the all-label implementation and docs are complete. Record the command results in this bead's notes. If failures require source edits beyond trivial same-slice fixes, create follow-up beads instead of broadening this task. Verify fixed-integer behavior is unchanged, lowercase all returns FlowRate::All, invalid casing/mixed forms error cleanly, and no tests depend on origin pool availability. Reservation: validation only; source edits only for trivial gate fallout discovered by these commands." \
   --silent)
-bd dep add "$RUN_REGRESSION" "$UPDATE_CRATE_DOCS"
-bd dep add "$RUN_REGRESSION" "$UPDATE_ERROR_DOCS"
+bd dep add "$RUN_GATES" "$UPDATE_DOCS"
 
-VERIFY_DEP_GRAPH=$(bd create "Verify Beads graph health for the all-label epic" \
-  -p 2 \
-  -l validation \
-  --parent "$EPIC" \
-  --description "After this script has run, verify \`bd children $EPIC\` lists every task bead, \`bd ready\` shows only dispatchable analysis/prep work and not the epic, and \`bd dep cycles\` reports no cycles. This bead tracks task-graph hygiene only; it should not touch source files. Reservation: beads metadata only." \
-  --silent)
-bd dep add "$VERIFY_DEP_GRAPH" "$RUN_REGRESSION"
-
-# ========================================
-# Phase 6: Cross-repo handoff
-# ========================================
-
-SIM_ENGINE_HANDOFF=$(bd create "Prepare sim-engine handoff for consuming FlowRate::All" \
+SIM_ENGINE_HANDOFF=$(bd create "Create sim-engine handoff artifact for consuming FlowRate::All" \
   -p 1 \
   -l docs,handoff,cross-repo \
   --parent "$EPIC" \
-  --description "Write the handoff notes needed for step 3 of the cross-repo rollout. Include the exact new sim-expression public contract, the lowercase-only \`all\` policy, and the requirement that ../sim-engine/src/flow.rs update \`resolve_flow_rate\` from returning the expression result directly to matching \`FlowRate::Fixed(n)\` vs \`FlowRate::All\` and resolving \`All\` against connected pool supply. Do not edit sim-engine from this repository. Reservation: handoff text / bead notes only." \
+  --description "Create a durable checked-in handoff artifact, docs/handoff/all-flow-rate.md, for step 3 of the cross-repo rollout. Include the exact new sim-expression public contract, the lowercase-only all policy, examples of FlowRate::Fixed and FlowRate::All, and the requirement that ../sim-engine/src/flow.rs update resolve_flow_rate from returning the expression result directly to matching FlowRate::Fixed(n) vs FlowRate::All and resolving All against connected pool supply. Do not edit sim-engine from this repository. Acceptance: the handoff doc is committed, references the final validated API, and cargo test still passes if docs/examples affect Rust doctests. Reservation: docs/handoff/all-flow-rate.md." \
   --silent)
-bd dep add "$SIM_ENGINE_HANDOFF" "$RUN_REGRESSION"
+bd dep add "$SIM_ENGINE_HANDOFF" "$RUN_GATES"
 
 echo ""
 echo "Bead graph created for epic: $EPIC"
