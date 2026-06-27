@@ -35,22 +35,23 @@ This does **not** make `sim-spec` depend on any engine or service — it remains
 schema + data + a thin, dependency-light runner, consistent with the
 foundation-never-depends-on-services rule.
 
-### `sim-engine`'s first milestone
+### `sim-engine`'s contract implementation milestone
 
-Because the adapter boundary is frozen here, **`sim-engine`'s first milestone is
-literally: implement an adapter that makes the tap & bucket fixture pass.** That
-is, `sim-engine` provides an engine adapter (an executable speaking the
+Because the adapter boundary is frozen here, **`sim-engine` consumes
+`sim-spec`'s fixtures and implements an adapter that makes them pass.** That is,
+`sim-engine` provides an engine adapter (an executable speaking the
 `{ diagram, run }` → `{ series }` JSON boundary, or an in-process implementation
 of the same shapes) such that:
 
 ```
-sim-conform conform fixtures/tap-and-bucket.json --engine <sim-engine-adapter>
+sim-conform conform fixtures/*.json --engine <sim-engine-adapter>
 ```
 
-exits green — its computed pool series equals `[0, 1, 2, 3, 4, 5]`. The
-determinism conformance harness the catalog assigns to `sim-engine` is then
-*this* runner, invoked from `sim-engine`'s CI; `sim-engine` implements the engine
-behind it rather than re-deriving the harness.
+exits green. Today that includes the tap-and-bucket fixture and the Drain bathtub
+fixtures for growth, equilibrium, saturation/no-negative behavior, and drain-all
+snapshot pulls. The determinism conformance harness the catalog assigns to
+`sim-engine` is then *this* runner, invoked from `sim-engine`'s CI; `sim-engine`
+implements the engine behind it rather than re-deriving the harness.
 
 ## Out-of-band follow-up (cannot be committed from this repo)
 
@@ -64,5 +65,8 @@ iteration here. It must be reconciled **manually / out-of-band** to reflect D1:
 - **`sim-engine` entry:** clarify that the conformance harness it "runs … in CI"
   is `sim-spec`'s `conform`; `sim-engine` *consumes* the runner and *implements an
   adapter* against the frozen boundary, rather than owning the harness itself.
+  It must vendor `sim-spec/schema/diagram.schema.json` byte-for-byte and implement
+  the same source, pool, drain, pool-to-drain, `"all"` label, and bathtub fixture
+  semantics.
 
 Until that edit is made, this file is the source of truth for the deviation.

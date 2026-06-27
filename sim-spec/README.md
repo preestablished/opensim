@@ -2,12 +2,12 @@
 
 The language-neutral contract for a node-based resource-economy simulation
 platform. Milestone 1 delivers exactly three things: (1) a **minimal diagram
-JSON Schema** (draft 2020-12) covering a `pool` node, a `source` node, and a
-`resource` connection whose flow-rate label is an integer-syntax string
-(pattern `^(0|[1-9][0-9]*)$`, deliberately a JSON string — not a number — to
-reserve room for richer expressions later); (2) the **"tap & bucket"
-golden fixture** — a single `source → pool` diagram plus its expected per-step
-resource series — along with the fixture file format; and (3) a thin **Rust
+JSON Schema** (draft 2020-12) covering `pool`, `source`, and `drain` nodes plus
+`resource` connections for `source → pool` and `pool → drain` flow. Flow-rate
+labels are JSON strings: integer-syntax strings (pattern
+`^(0|[1-9][0-9]*)$`) everywhere, plus the literal `"all"` for pool-to-drain
+pulls; (2) golden fixtures for **"tap & bucket"** and bathtub drain behavior
+with expected per-step resource series; and (3) a thin **Rust
 conformance runner** (`sim-conform`) that validates fixtures against the schema
 and, via a pluggable engine-adapter interface (with a built-in reference
 adapter), checks an engine's per-step output against the expected series. This
@@ -21,11 +21,12 @@ This is a Cargo workspace pinned to the `stable` toolchain via
 
 ```bash
 cargo build              # build the workspace
-cargo run -p sim-conform # run the conformance runner (placeholder in M1)
+cargo run -p sim-conform -- validate fixtures/tap-and-bucket.json
+cargo run -p sim-conform -- conform fixtures/tap-and-bucket.json --engine reference
 ```
 
-The runner's `validate` and `conform` subcommands, the schema, and the fixtures
-are added incrementally by the Milestone 1 task graph (tracked in beads).
+The runner's `validate` and `conform` subcommands also cover the committed
+bathtub fixtures under `fixtures/`.
 
 ## License
 
