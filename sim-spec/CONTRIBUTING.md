@@ -26,8 +26,9 @@ The runner has two distinct jobs; keep them distinct.
 
 - **`validate <fixture-or-diagram>`** proves a fixture (or bare diagram) is
   **well-formed and internally consistent**. It runs the JSON Schema, the
-  referential endpoint checks (a connection's `originId` is a source, its
-  `targetId` a pool), and the fixture self-consistency rules from
+  referential endpoint checks (resource connections are source-to-pool or
+  pool-to-drain, with `"all"` valid only for pool-to-drain pulls), and the
+  fixture self-consistency rules from
   `docs/fixture-format.md`. It performs **no** simulation and does **not** look at
   whether `expect` is *behaviorally* correct. This is the "no engine wired" mode.
 
@@ -47,9 +48,10 @@ and a `conform` oracle (does the engine match it?).
 engine that implements it.** Concretely:
 
 1. Do not pre-author schema, fixtures, or reference-adapter behavior for a node
-   type, label form, or feature that no fixture yet needs. (M1 is exactly: a
-   `pool`, a `source`, and a `resource` connection with an integer-string
-   flow-rate label — see the scope guard in `docs/contract-m1.md`.)
+   type, label form, or feature that no fixture yet needs. (M1 is exactly:
+   `pool`, `source`, and `drain` nodes; source-to-pool and pool-to-drain
+   `resource` connections; integer-string flow-rate labels; and `"all"` only for
+   pool-to-drain pulls — see the scope guard in `docs/contract-m1.md`.)
 2. When a new node type is added, it arrives as a coherent set: the contract note
    update, the schema extension, at least one fixture exercising it, and the
    reference adapter implementing its step semantic — together, in step with the
@@ -88,8 +90,8 @@ cargo build
 cargo test
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo run -- validate fixtures/tap-and-bucket.json
-cargo run -- conform fixtures/tap-and-bucket.json --engine reference
+for f in fixtures/*.json; do cargo run -- validate "$f"; done
+cargo run -- conform fixtures/*.json --engine reference
 ```
 
 A red `cargo test` or a red `conform` run blocks merge.

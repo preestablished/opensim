@@ -32,37 +32,44 @@ backward-compatible for existing diagrams, and note the bump in the entry.
 
 ## [Milestone 1] — 2026-06-26
 
-The initial language-neutral contract: the minimal slice needed for a
-`source → pool` economy.
+The initial language-neutral contract: the minimal slice needed for
+`source → pool` and bathtub-style `source → pool → drain` resource economies.
 
 ### Schema (`schema/diagram.schema.json`, `version: 1`)
 
-- **Nodes:** `pool` and `source` only, discriminated by `type`. Common fields
-  `id`, `type`, optional `label`, `showInChart` (boolean, permitted `true` only
-  on a `pool`). A `source` carries `activationMode` (const `"automatic"` in M1);
-  a `pool` carries `resources` (a closed object keyed by the single implicit
-  color id `"default"`, non-negative integer counts) and omits `activationMode`.
+- **Nodes:** `pool`, `source`, and `drain`, discriminated by `type`. Common
+  fields are `id`, `type`, optional `label`, and `showInChart` (boolean,
+  permitted `true` only on a `pool`). A `source` or `drain` carries
+  `activationMode` (const `"automatic"` in M1); a `pool` carries `resources` (a
+  closed object keyed by the single implicit color id `"default"`, non-negative
+  integer counts) and omits `activationMode`. A `drain` has no `resources` and no
+  chartable value series.
 - **Connections:** a single `resource` kind with `id`, `kind` (const
   `"resource"`), `originId`, `targetId`, and a flow-rate `label`. The `label` is
   a **JSON string** constrained to non-negative-integer syntax
-  (`^(0|[1-9][0-9]*)$`) — deliberately a string, not a number, to reserve the
-  seam where a future `sim-expression` grammar widens it. Moving string→number
-  later is a breaking change, so it is pinned now.
+  (`^(0|[1-9][0-9]*)$`) or the literal `"all"`. `"all"` is valid only on
+  pool-to-drain connections and means the source pool's full start-of-step
+  snapshot. Labels are deliberately strings, not numbers, to reserve the seam
+  where a future `sim-expression` grammar widens them.
 - **Integer-only:** resource counts and flow rates are non-negative integers;
   fractional values are rejected. `additionalProperties: false` at every level.
-- Referential endpoint constraints (`originId` → a source, `targetId` → a pool)
-  and the cross-reference checks are enforced by the runner's `validate`, not by
-  the JSON Schema (which cannot resolve references by value).
+- Referential endpoint constraints (source-to-pool or pool-to-drain only),
+  endpoint-sensitive `"all"` checks, at-most-one outbound pool-to-drain
+  connection per pool, and cross-reference checks are enforced by the runner's
+  `validate`, not by the JSON Schema (which cannot resolve references by value).
 
 ### Behavior — normative M1 step semantic (`docs/contract-m1.md`)
 
 - **Step-index convention:** step 0 is the initial state (no firing); step 1 is
   the first executed step. A run of `N` steps records `N + 1` values per series
   (indices `0..N`).
-- **Step semantic:** at each executed step, every automatic source pushes its
-  outgoing connection's integer rate into the target pool (push-out only,
-  unlimited supply); a pool's value is its previous value plus net inbound, with
-  no capacity limit. A pool's value is the sum of its `resources` counts.
+- **Step semantic:** at each executed step, the runner captures a start-of-step
+  pool snapshot, every automatic source pushes its outgoing integer rate into
+  the target pool (push-out only, unlimited supply), and every drain pulls from
+  its source pool's snapshot. Fixed drain labels pull `min(rate, snapshot)`;
+  `"all"` pulls the full snapshot. Pools commit staged inbound minus staged drain
+  pulls and clamp defensively at zero. A pool's value is the sum of its
+  `resources` counts.
 - **Determinism:** `run.seed` is recorded but does not affect M1 output (no
   randomness); the conformance diff is exact and key-set-strict.
 
@@ -76,6 +83,10 @@ The initial language-neutral contract: the minimal slice needed for a
 - **`fixtures/tap-and-bucket.json`** — the golden reference: a `source` (rate
   `1`, automatic) filling a `pool` from `0` over `5` steps, pool series
   **`[0, 1, 2, 3, 4, 5]`**. This exact array is normative.
+- **Bathtub fixtures** pin drain behavior: growth `[0, 2, 3, 4, 5, 6]`,
+  equilibrium `[0, 1, 1, 1, 1, 1]`, saturation/no-negative behavior, and
+  drain-all emptying from the start-of-step snapshot. Their `expect.series`
+  includes only charted pools; drains never appear as series keys.
 
 ### Runner (`crates/sim-conform`)
 
