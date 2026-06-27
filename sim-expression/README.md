@@ -104,22 +104,22 @@ later state- and randomness-bearing forms slot in without an API change.
 Evaluation **never panics** on malformed input — every bad label returns an
 `Err(LabelError)`.
 
-**Which error variants M1 actually produces.** The M1 tokenizer has no grammar
-knowledge, so a sign or a deferred-form marker is just an unrecognized
-character: it surfaces as a generic `Parse` error rather than being half-parsed
-into a form-specific error. Consequently `OutOfRange` is reached only by integer
-overflow, and `UnsupportedForm` is defined for the frozen API but **not
-produced** in M1 — it is reserved for later milestones that recognize a specific
-deferred form and reject it by name. Match on the variant, not on the (unstable)
-message text.
+**Which error variants M1 actually produces.** The M1 tokenizer has narrow
+grammar knowledge for integer literals and the exact lowercase `all` keyword,
+so signs, deferred-form markers, and invalid identifier/casing forms surface as
+generic `Parse` errors rather than being half-parsed into form-specific errors.
+Consequently `OutOfRange` is reached only by integer overflow, and
+`UnsupportedForm` is defined for the frozen API but **not produced** in M1 — it
+is reserved for later milestones that recognize a specific deferred form and
+reject it by name. Match on the variant, not on the (unstable) message text.
 
 ## Determinism
 
-Evaluation is **pure and deterministic**. M1's single form uses no randomness,
-so its results are **seed-independent** — the injected `Rng` is never drawn
-from. Later randomness-bearing forms must honor the simulation engine's fixed
-seeded-PRNG draw order (documented on the `Rng` trait) so the PRNG stream is
-identical across conforming engines.
+Evaluation is **pure and deterministic**. Fixed-integer and `all` forms use no
+randomness, so their results are **seed-independent** — the injected `Rng` is
+never drawn from. Later randomness-bearing forms must honor the simulation
+engine's fixed seeded-PRNG draw order (documented on the `Rng` trait) so the
+PRNG stream is identical across conforming engines.
 
 ## Building and testing
 

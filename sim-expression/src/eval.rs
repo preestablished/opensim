@@ -58,9 +58,9 @@ pub enum FlowRate {
 /// This is the frozen public entry point. See the [module docs](self) for the
 /// full Milestone 1 semantics and error behavior.
 ///
-/// `env` and `rng` are part of the frozen signature but unused by M1's
-/// fixed-integer form; later grammar forms read them without changing this
-/// signature.
+/// `env` and `rng` are part of the frozen signature but unused by the current
+/// fixed-integer and `all` forms; later grammar forms read them without
+/// changing this signature.
 ///
 /// # Examples
 ///

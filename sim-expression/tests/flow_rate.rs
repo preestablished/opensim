@@ -16,6 +16,7 @@
 //! These tests assert that actual, documented behavior.
 
 use sim_expression::{evaluate_flow_rate, Environment, FlowRate, LabelError, Rng};
+use std::cell::Cell;
 
 /// Minimal environment: M1's fixed-integer form reads nothing from it.
 struct TestEnv;
@@ -25,6 +26,23 @@ impl Environment for TestEnv {
         None
     }
     fn default_die(&self) -> Option<u32> {
+        None
+    }
+}
+
+#[derive(Default)]
+struct CountingEnv {
+    reads: Cell<u64>,
+}
+
+impl Environment for CountingEnv {
+    fn node_value(&self, _id: &str) -> Option<f64> {
+        self.reads.set(self.reads.get() + 1);
+        None
+    }
+
+    fn default_die(&self) -> Option<u32> {
+        self.reads.set(self.reads.get() + 1);
         None
     }
 }
@@ -166,6 +184,16 @@ fn evaluation_never_draws_from_the_rng() {
         evaluate_flow_rate("all", &TestEnv, &mut rng),
         Ok(FlowRate::All)
     );
+    assert_eq!(rng.draws, 0);
+}
+
+#[test]
+fn all_classification_does_not_read_environment() {
+    let env = CountingEnv::default();
+    let mut rng = CountingRng { draws: 0 };
+
+    assert_eq!(evaluate_flow_rate("all", &env, &mut rng), Ok(FlowRate::All));
+    assert_eq!(env.reads.get(), 0);
     assert_eq!(rng.draws, 0);
 }
 
