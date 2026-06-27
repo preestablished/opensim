@@ -1,0 +1,17 @@
+{
+  "name": "bathtub drain all",
+  "description": "An all drain pulls the full start-of-step pool snapshot with no same-step source feed; the pool empties in one step.",
+  "diagram": {
+    "version": 1,
+    "name": "bathtub drain all",
+    "nodes": [
+      { "id": "pool", "type": "pool", "label": "Tub", "showInChart": true, "resources": { "default": 3 } },
+      { "id": "drain", "type": "drain", "label": "Drain", "activationMode": "automatic" }
+    ],
+    "connections": [
+      { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "all" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 2 },
+  "expect": { "series": { "pool": [3, 0, 0] } }
+}
