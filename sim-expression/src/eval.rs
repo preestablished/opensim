@@ -1,9 +1,9 @@
 //! The evaluator and the public [`evaluate_flow_rate`] entry point.
 //!
 //! This module ties the pipeline together: it parses the [`token`](crate::token)
-//! stream into an [`ast`](crate::ast) node and evaluates that node to an `i64`
-//! flow rate. [`evaluate_flow_rate`] is the crate's single public entry point —
-//! the frozen API `sim-engine` links against.
+//! stream into an [`ast`](crate::ast) node and evaluates that node to a
+//! [`FlowRate`]. [`evaluate_flow_rate`] is the crate's single public entry point
+//! — the frozen API `sim-engine` links against.
 //!
 //! # Milestone 1 semantics
 //!
@@ -36,16 +36,25 @@
 //! frozen signature so that state- and randomness-bearing forms need no API
 //! change later.
 //!
-//! The `i64` result type is fixed for M1. A future broader value type (for the
-//! non-integer register forms) is an additive change, not implemented here.
-
 use crate::ast::Expr;
 use crate::env::Environment;
 use crate::error::LabelError;
 use crate::rng::Rng;
 use crate::token::{tokenize, Token};
 
-/// Evaluate a connection `label` into its integer flow rate.
+/// A classified resource flow-rate label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowRate {
+    /// A fixed non-negative integer flow rate.
+    Fixed(i64),
+    /// Saturate to all resources available at the engine call site.
+    ///
+    /// Parsing this form is reserved for a later milestone; it is exposed now
+    /// so downstream consumers can compile against the widened public contract.
+    All,
+}
+
+/// Evaluate a connection `label` into its flow rate.
 ///
 /// This is the frozen public entry point. See the [module docs](self) for the
 /// full Milestone 1 semantics and error behavior.
@@ -57,7 +66,7 @@ use crate::token::{tokenize, Token};
 /// # Examples
 ///
 /// ```
-/// use sim_expression::{evaluate_flow_rate, Environment, Rng};
+/// use sim_expression::{evaluate_flow_rate, Environment, FlowRate, Rng};
 ///
 /// // A downstream caller supplies its own Environment and Rng. M1's
 /// // fixed-integer form reads neither, so these minimal stubs suffice.
@@ -72,15 +81,15 @@ use crate::token::{tokenize, Token};
 /// }
 ///
 /// let mut rng = NoRng;
-/// assert_eq!(evaluate_flow_rate("13", &NoEnv, &mut rng), Ok(13));
-/// assert_eq!(evaluate_flow_rate("", &NoEnv, &mut rng), Ok(1)); // absent -> default 1
+/// assert_eq!(evaluate_flow_rate("13", &NoEnv, &mut rng), Ok(FlowRate::Fixed(13)));
+/// assert_eq!(evaluate_flow_rate("", &NoEnv, &mut rng), Ok(FlowRate::Fixed(1))); // absent -> default 1
 /// assert!(evaluate_flow_rate("D6", &NoEnv, &mut rng).is_err());
 /// ```
 pub fn evaluate_flow_rate(
     label: &str,
     env: &impl Environment,
     rng: &mut impl Rng,
-) -> Result<i64, LabelError> {
+) -> Result<FlowRate, LabelError> {
     // M1's fixed-integer form reads neither input; bind them so the public
     // signature keeps the documented `env`/`rng` names without an unused-var
     // warning. Later forms replace this with real reads.
@@ -111,9 +120,9 @@ fn parse(tokens: &[Token]) -> Result<Expr, LabelError> {
 }
 
 /// Evaluate an AST node to its flow rate. Pure; reads no external state in M1.
-fn eval(expr: &Expr) -> i64 {
+fn eval(expr: &Expr) -> FlowRate {
     match *expr {
-        Expr::FixedRate(n) => n,
+        Expr::FixedRate(n) => FlowRate::Fixed(n),
     }
 }
 
@@ -142,32 +151,35 @@ mod tests {
         }
     }
 
-    fn eval_label(label: &str) -> Result<i64, LabelError> {
+    fn eval_label(label: &str) -> Result<FlowRate, LabelError> {
         evaluate_flow_rate(label, &TestEnv, &mut CountingRng { draws: 0 })
     }
 
     #[test]
     fn absent_or_empty_label_defaults_to_one() {
-        assert_eq!(eval_label(""), Ok(1));
-        assert_eq!(eval_label("   "), Ok(1));
-        assert_eq!(eval_label("\t\n"), Ok(1));
+        assert_eq!(eval_label(""), Ok(FlowRate::Fixed(1)));
+        assert_eq!(eval_label("   "), Ok(FlowRate::Fixed(1)));
+        assert_eq!(eval_label("\t\n"), Ok(FlowRate::Fixed(1)));
     }
 
     #[test]
     fn fixed_integer_evaluates_to_itself() {
-        assert_eq!(eval_label("0"), Ok(0));
+        assert_eq!(eval_label("0"), Ok(FlowRate::Fixed(0)));
         // An explicit "1" yields the same value as the absent-label default;
-        // the equivalence is deliberate (both are the i64 1 at the API boundary).
-        assert_eq!(eval_label("1"), Ok(1));
-        assert_eq!(eval_label("2"), Ok(2));
-        assert_eq!(eval_label("13"), Ok(13));
-        assert_eq!(eval_label("  13  "), Ok(13));
+        // the equivalence is deliberate (both are Fixed(1) at the API boundary).
+        assert_eq!(eval_label("1"), Ok(FlowRate::Fixed(1)));
+        assert_eq!(eval_label("2"), Ok(FlowRate::Fixed(2)));
+        assert_eq!(eval_label("13"), Ok(FlowRate::Fixed(13)));
+        assert_eq!(eval_label("  13  "), Ok(FlowRate::Fixed(13)));
     }
 
     #[test]
     fn i64_max_flows_through_public_api_and_one_past_overflows() {
         // Pin the overflow boundary at the public surface, not just the lexer.
-        assert_eq!(eval_label("9223372036854775807"), Ok(i64::MAX));
+        assert_eq!(
+            eval_label("9223372036854775807"),
+            Ok(FlowRate::Fixed(i64::MAX))
+        );
         assert!(matches!(
             eval_label("9223372036854775808"),
             Err(LabelError::OutOfRange(_))

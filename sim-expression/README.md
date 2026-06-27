@@ -2,12 +2,12 @@
 
 The label and expression engine for the node-based resource-economy simulation
 platform. It turns a connection's **label** — a small string such as `"2"`,
-`"13"`, or absent — into a deterministic integer flow rate that the simulation
+`"13"`, or absent — into a deterministic flow-rate value that the simulation
 engine (`sim-engine`) consumes.
 
 This crate is a plain, dependency-free Rust library. It is structured as a
 `tokenizer → AST → evaluator` pipeline so that new grammar forms are added
-*additively*, without changing the public API shape.
+*additively*.
 
 ## Milestone 1 scope
 
@@ -31,7 +31,12 @@ pub fn evaluate_flow_rate(
     label: &str,
     env: &impl Environment,
     rng: &mut impl Rng,
-) -> Result<i64, LabelError>;
+) -> Result<FlowRate, LabelError>;
+
+pub enum FlowRate {
+    Fixed(i64),
+    All,
+}
 
 pub trait Environment {
     fn node_value(&self, id: &str) -> Option<f64>;
@@ -53,7 +58,7 @@ pub enum LabelError {
 ### Usage
 
 ```rust
-use sim_expression::{evaluate_flow_rate, Environment, Rng};
+use sim_expression::{evaluate_flow_rate, Environment, FlowRate, Rng};
 
 struct NoEnv;
 impl Environment for NoEnv {
@@ -67,8 +72,8 @@ impl Rng for NoRng {
 }
 
 let mut rng = NoRng;
-assert_eq!(evaluate_flow_rate("13", &NoEnv, &mut rng), Ok(13));
-assert_eq!(evaluate_flow_rate("",   &NoEnv, &mut rng), Ok(1)); // absent => default 1
+assert_eq!(evaluate_flow_rate("13", &NoEnv, &mut rng), Ok(FlowRate::Fixed(13)));
+assert_eq!(evaluate_flow_rate("",   &NoEnv, &mut rng), Ok(FlowRate::Fixed(1))); // absent => default 1
 assert!(evaluate_flow_rate("D6",  &NoEnv, &mut rng).is_err()); // deferred form
 ```
 
@@ -86,8 +91,8 @@ later state- and randomness-bearing forms slot in without an API change.
 
 | Input | Result |
 | --- | --- |
-| absent / empty / whitespace-only | `Ok(1)` (the default rate) |
-| a fixed non-negative integer (`"0"`, `"13"`, `"  7 "`) | `Ok(that i64)` |
+| absent / empty / whitespace-only | `Ok(FlowRate::Fixed(1))` (the default rate) |
+| a fixed non-negative integer (`"0"`, `"13"`, `"  7 "`) | `Ok(FlowRate::Fixed(that i64))` |
 | malformed / non-numeric / trailing junk / more than one integer | `Err(LabelError::Parse)` |
 | a sign or a deferred grammar form (`"-3"`, `"D6"`, `"20%"`, …) | `Err(LabelError::Parse)` in M1 |
 | an integer whose magnitude overflows `i64` | `Err(LabelError::OutOfRange)` |

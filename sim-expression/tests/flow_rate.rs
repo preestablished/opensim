@@ -15,7 +15,7 @@
 //! overflow, and `UnsupportedForm` is reserved for later milestones. These
 //! tests assert that actual, documented behavior.
 
-use sim_expression::{evaluate_flow_rate, Environment, LabelError, Rng};
+use sim_expression::{evaluate_flow_rate, Environment, FlowRate, LabelError, Rng};
 
 /// Minimal environment: M1's fixed-integer form reads nothing from it.
 struct TestEnv;
@@ -42,37 +42,37 @@ impl Rng for CountingRng {
 }
 
 /// Evaluate `label` through the public API with throwaway env/rng.
-fn eval(label: &str) -> Result<i64, LabelError> {
+fn eval(label: &str) -> Result<FlowRate, LabelError> {
     evaluate_flow_rate(label, &TestEnv, &mut CountingRng { draws: 0 })
 }
 
 #[test]
 fn valid_fixed_rates_evaluate_to_their_value() {
-    assert_eq!(eval("0"), Ok(0));
-    // Explicit "1" yields the same i64 as the absent-label default; observe
+    assert_eq!(eval("0"), Ok(FlowRate::Fixed(0)));
+    // Explicit "1" yields the same fixed rate as the absent-label default; observe
     // that equivalence at the public boundary too.
-    assert_eq!(eval("1"), Ok(1));
-    assert_eq!(eval("2"), Ok(2));
-    assert_eq!(eval("13"), Ok(13));
+    assert_eq!(eval("1"), Ok(FlowRate::Fixed(1)));
+    assert_eq!(eval("2"), Ok(FlowRate::Fixed(2)));
+    assert_eq!(eval("13"), Ok(FlowRate::Fixed(13)));
     // Surrounding whitespace is allowed.
-    assert_eq!(eval("  13  "), Ok(13));
+    assert_eq!(eval("  13  "), Ok(FlowRate::Fixed(13)));
     // Leading zeros are accepted (a pure digit run; no octal-style semantics).
-    assert_eq!(eval("00"), Ok(0));
-    assert_eq!(eval("013"), Ok(13));
+    assert_eq!(eval("00"), Ok(FlowRate::Fixed(0)));
+    assert_eq!(eval("013"), Ok(FlowRate::Fixed(13)));
 }
 
 #[test]
 fn unicode_whitespace_is_skipped() {
     // Whitespace is Unicode `White_Space`, not only ASCII: a no-break space
     // (U+00A0) around the digits is skipped, not a parse error.
-    assert_eq!(eval("\u{00A0}13\u{00A0}"), Ok(13));
+    assert_eq!(eval("\u{00A0}13\u{00A0}"), Ok(FlowRate::Fixed(13)));
 }
 
 #[test]
 fn absent_empty_and_whitespace_only_default_to_one() {
-    assert_eq!(eval(""), Ok(1));
-    assert_eq!(eval("   "), Ok(1));
-    assert_eq!(eval("\t\n "), Ok(1));
+    assert_eq!(eval(""), Ok(FlowRate::Fixed(1)));
+    assert_eq!(eval("   "), Ok(FlowRate::Fixed(1)));
+    assert_eq!(eval("\t\n "), Ok(FlowRate::Fixed(1)));
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn integer_overflow_is_out_of_range() {
         Err(LabelError::OutOfRange(_))
     ));
     // The exact boundary: i64::MAX parses, one past overflows.
-    assert_eq!(eval("9223372036854775807"), Ok(i64::MAX));
+    assert_eq!(eval("9223372036854775807"), Ok(FlowRate::Fixed(i64::MAX)));
     assert!(matches!(
         eval("9223372036854775808"),
         Err(LabelError::OutOfRange(_))
@@ -127,8 +127,14 @@ fn integer_overflow_is_out_of_range() {
 fn evaluation_never_draws_from_the_rng() {
     // M1's form is seed-independent: the injected RNG is never consumed.
     let mut rng = CountingRng { draws: 0 };
-    assert_eq!(evaluate_flow_rate("13", &TestEnv, &mut rng), Ok(13));
-    assert_eq!(evaluate_flow_rate("", &TestEnv, &mut rng), Ok(1));
+    assert_eq!(
+        evaluate_flow_rate("13", &TestEnv, &mut rng),
+        Ok(FlowRate::Fixed(13))
+    );
+    assert_eq!(
+        evaluate_flow_rate("", &TestEnv, &mut rng),
+        Ok(FlowRate::Fixed(1))
+    );
     assert_eq!(rng.draws, 0);
 }
 
