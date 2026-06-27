@@ -11,11 +11,11 @@ public API. Read this before adding a form.
    grammar has them." Milestone 1 ships exactly one form (the fixed integer
    rate); everything else is deferred (see the list below).
 
-2. **The public API stays stable across additions.** The four frozen names —
-   `evaluate_flow_rate`, `Environment`, `Rng`, and `LabelError` — do not change
-   shape as forms are added. Renaming any of them is a breaking change that
-   requires coordinating with the `sim-engine` M1 prompt. A new form is an
-   **additive** change underneath that surface:
+2. **The public API stays stable across additions.** The frozen names —
+   `evaluate_flow_rate`, `FlowRate`, `Environment`, `Rng`, and `LabelError` —
+   do not change shape as forms are added. Renaming any of them is a breaking
+   change that requires coordinating with downstream engine work. A new form is
+   an **additive** change underneath that surface:
 
    - a new token kind in `token.rs` (only when the form is actually being
      implemented — the tokenizer stays grammar-light otherwise);
@@ -46,15 +46,16 @@ public API. Read this before adding a form.
 ## Architecture
 
 ```text
-label string  ──tokenizer──▶  tokens  ──parser──▶  AST  ──evaluator──▶  i64 rate
+label string  ──tokenizer──▶  tokens  ──parser──▶  AST  ──evaluator──▶  flow rate
               (token.rs)              (eval.rs)   (ast.rs)  (eval.rs)
 ```
 
 The pipeline internals are non-public: `Token` and `Expr` are `pub(crate)`
 types, and `parse`/`eval` are module-private functions. The only public surface
-is the four frozen names, re-exported at the crate root (see the "Public API"
-section of `README.md`). The value type is `i64` in M1; a broader value type
-(for the non-integer register forms) is a future additive change.
+is the frozen names re-exported at the crate root (see the "Public API" section
+of `README.md`). The public value type is `FlowRate`: existing fixed-rate
+labels return `FlowRate::Fixed(i64)`, and broader resource-flow forms are added
+as variants without changing `evaluate_flow_rate` again.
 
 ## Deferred grammar forms (future milestones)
 

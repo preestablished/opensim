@@ -12,7 +12,7 @@
 //! without changing the public API shape:
 //!
 //! ```text
-//! label string  ──tokenizer──▶  tokens  ──parser──▶  AST  ──evaluator──▶  i64 rate
+//! label string  ──tokenizer──▶  tokens  ──parser──▶  AST  ──evaluator──▶  flow rate
 //! ```
 //!
 //! - [`token`] — pure tokenizer over the label string.
@@ -32,10 +32,11 @@
 //!
 //! ```ignore
 //! fn evaluate_flow_rate(label: &str, env: &impl Environment, rng: &mut impl Rng)
-//!     -> Result<i64, LabelError>;
+//!     -> Result<FlowRate, LabelError>;
 //! ```
 //!
-//! plus the [`Environment`] and [`Rng`] traits and the [`LabelError`] error type.
+//! plus the [`FlowRate`] return type, [`Environment`] and [`Rng`] traits, and
+//! the [`LabelError`] error type.
 //!
 //! ## Milestone 1 scope
 //!
@@ -73,5 +74,5 @@ pub mod rng;
 // promoted from plain `code` spans back to intra-doc links.
 pub use env::Environment; // sim-expression-5qm
 pub use error::LabelError; // sim-expression-5b9
-pub use eval::evaluate_flow_rate; // sim-expression-d13
+pub use eval::{evaluate_flow_rate, FlowRate}; // sim-expression-d13 / sim-expression-hxq.3
 pub use rng::Rng; // sim-expression-5qm

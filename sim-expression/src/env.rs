@@ -38,9 +38,9 @@ pub trait Environment {
     /// value (e.g. via `divide`, `sqrt`, `mean`); per the numeric-coercion rule
     /// in `05-labels-and-expressions.md`, such a value is kept at full precision
     /// here and truncated toward zero only at the point of use — for a flow-rate
-    /// label that point is [`evaluate_flow_rate`](crate::eval), which returns an
-    /// `i64`. Exposing `i64` here would truncate prematurely and diverge from
-    /// the spec for register-reference forms.
+    /// label that point is [`evaluate_flow_rate`](crate::eval), which returns a
+    /// [`FlowRate`](crate::FlowRate). Exposing `i64` here would truncate
+    /// prematurely and diverge from the spec for register-reference forms.
     ///
     /// `id` is the node identifier as it appears in a label; its concrete
     /// spelling is the engine's concern, so it is passed as a string slice to
