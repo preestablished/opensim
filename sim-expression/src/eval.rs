@@ -44,6 +44,7 @@ use crate::token::{tokenize, Token};
 
 /// A classified resource flow-rate label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FlowRate {
     /// A fixed non-negative integer flow rate.
     Fixed(i64),

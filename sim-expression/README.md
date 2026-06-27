@@ -11,13 +11,15 @@ This crate is a plain, dependency-free Rust library. It is structured as a
 
 ## Milestone 1 scope
 
-M1 implements exactly **one** label form: a fixed non-negative integer flow
-rate (`0`, `2`, `13`). An absent, empty, or whitespace-only label evaluates to
-the default rate **`1`**. Every other grammar form (dice, intervals,
-multipliers, percentages, conditions and ranges, modifiers, triggers, the math
-function library, register formulas) and any WASM build are deferred to later
-milestones and are added one form at a time. See the crate docs (`cargo doc
---open`) for the per-module roadmap.
+M1 implements exactly **one parsed** label form: a fixed non-negative integer
+flow rate (`0`, `2`, `13`). An absent, empty, or whitespace-only label evaluates
+to the default rate **`1`**. `FlowRate::All` is exposed now for the widened
+public contract, but the lowercase `all` label is not parsed until a later
+milestone. Every other grammar form (dice, intervals, multipliers, percentages,
+conditions and ranges, modifiers, triggers, the math function library, register
+formulas) and any WASM build are deferred to later milestones and are added one
+form at a time. See the crate docs (`cargo doc --open`) for the per-module
+roadmap.
 
 ## Public API (frozen for M1)
 
@@ -33,6 +35,8 @@ pub fn evaluate_flow_rate(
     rng: &mut impl Rng,
 ) -> Result<FlowRate, LabelError>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FlowRate {
     Fixed(i64),
     All,
@@ -93,6 +97,7 @@ later state- and randomness-bearing forms slot in without an API change.
 | --- | --- |
 | absent / empty / whitespace-only | `Ok(FlowRate::Fixed(1))` (the default rate) |
 | a fixed non-negative integer (`"0"`, `"13"`, `"  7 "`) | `Ok(FlowRate::Fixed(that i64))` |
+| `all`, `All`, `ALL` | `Err(LabelError::Parse)` in this bead; `FlowRate::All` is reserved for a later parser milestone |
 | malformed / non-numeric / trailing junk / more than one integer | `Err(LabelError::Parse)` |
 | a sign or a deferred grammar form (`"-3"`, `"D6"`, `"20%"`, …) | `Err(LabelError::Parse)` in M1 |
 | an integer whose magnitude overflows `i64` | `Err(LabelError::OutOfRange)` |

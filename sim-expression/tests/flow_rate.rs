@@ -99,11 +99,22 @@ fn trailing_garbage_and_multiple_integers_are_parse_errors() {
 fn deferred_forms_error_rather_than_half_evaluating() {
     // Each deferred grammar form must error cleanly (no panic, no partial
     // evaluation). In M1 they are generic Parse errors.
-    for label in ["D6", "20%", "1|4", "2*D3", "+2", ">=4"] {
+    for label in ["D6", "20%", "1|4", "2*D3", "+2", ">=4", "all"] {
         let result = eval(label);
         assert!(
             matches!(result, Err(LabelError::Parse(_))),
             "expected Parse error for deferred form {label:?}, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn all_label_is_not_parsed_until_the_all_milestone() {
+    for label in ["all", " all ", "All", "ALL"] {
+        let result = eval(label);
+        assert!(
+            matches!(result, Err(LabelError::Parse(_))),
+            "expected Parse error for reserved all form {label:?}, got {result:?}"
         );
     }
 }
