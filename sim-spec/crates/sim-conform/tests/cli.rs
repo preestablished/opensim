@@ -81,15 +81,16 @@ fn stderr(out: &Output) -> String {
 #[test]
 fn validate_passes_every_committed_fixture() {
     let fixtures = committed_fixtures();
-    for path in &fixtures {
-        let out = run(&["validate", path.to_str().unwrap()]);
-        assert!(
-            out.status.success(),
-            "{} should validate; stderr: {}",
-            path.display(),
-            stderr(&out)
-        );
-    }
+    let fixture_args: Vec<String> = fixtures
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let mut args: Vec<&str> = Vec::with_capacity(fixture_args.len() + 1);
+    args.push("validate");
+    args.extend(fixture_args.iter().map(String::as_str));
+
+    let out = run(&args);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
 }
 
 #[test]

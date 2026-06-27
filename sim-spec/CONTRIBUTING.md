@@ -90,7 +90,7 @@ cargo build
 cargo test
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-for f in fixtures/*.json; do cargo run -- validate "$f"; done
+cargo run -- validate fixtures/*.json
 cargo run -- conform fixtures/*.json --engine reference
 ```
 
