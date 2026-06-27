@@ -32,6 +32,16 @@ fn run(args: &[&str]) -> Output {
         .expect("failed to run sim-conform")
 }
 
+fn json_files(rel_dir: &str) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(repo(rel_dir))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().map(|e| e == "json").unwrap_or(false))
+        .collect();
+    files.sort();
+    files
+}
+
 /// Write `text` to a uniquely-named temp file and return its path.
 fn temp_fixture(tag: &str, text: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -50,51 +60,50 @@ fn stderr(out: &Output) -> String {
 // ============================ validate ============================
 
 #[test]
-fn validate_passes_golden_fixture() {
-    let out = run(&[
-        "validate",
-        repo("fixtures/tap-and-bucket.json").to_str().unwrap(),
-    ]);
-    assert!(out.status.success(), "stderr: {}", stderr(&out));
+fn validate_passes_every_committed_fixture() {
+    let fixtures = json_files("fixtures");
+    for path in &fixtures {
+        let out = run(&["validate", path.to_str().unwrap()]);
+        assert!(
+            out.status.success(),
+            "{} should validate; stderr: {}",
+            path.display(),
+            stderr(&out)
+        );
+    }
+    assert!(
+        fixtures.len() >= 5,
+        "expected tap-and-bucket plus bathtub fixtures"
+    );
 }
 
 #[test]
 fn validate_passes_every_valid_sample() {
-    let dir = repo("schema/tests/valid");
-    let mut n = 0;
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().map(|e| e == "json").unwrap_or(false) {
-            let out = run(&["validate", path.to_str().unwrap()]);
-            assert!(
-                out.status.success(),
-                "{} should be valid; stderr: {}",
-                path.display(),
-                stderr(&out)
-            );
-            n += 1;
-        }
+    let samples = json_files("schema/tests/valid");
+    for path in &samples {
+        let out = run(&["validate", path.to_str().unwrap()]);
+        assert!(
+            out.status.success(),
+            "{} should be valid; stderr: {}",
+            path.display(),
+            stderr(&out)
+        );
     }
-    assert!(n >= 1, "expected at least one valid sample");
+    assert!(samples.len() >= 8, "expected the full valid sample set");
 }
 
 #[test]
 fn validate_rejects_every_invalid_sample() {
-    let dir = repo("schema/tests/invalid");
-    let mut n = 0;
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().map(|e| e == "json").unwrap_or(false) {
-            let out = run(&["validate", path.to_str().unwrap()]);
-            assert!(
-                !out.status.success(),
-                "{} should be rejected but validate passed",
-                path.display()
-            );
-            n += 1;
-        }
+    let samples = json_files("schema/tests/invalid");
+    for path in &samples {
+        let out = run(&["validate", path.to_str().unwrap()]);
+        assert!(
+            !out.status.success(),
+            "{} should be rejected but validate passed",
+            path.display()
+        );
     }
-    assert!(n >= 8, "expected the full invalid sample set, found {n}");
+    assert!(samples.len() >= 25, "expected the full invalid sample set");
 }
 
 /// Each per-rule negative fixture is SCHEMA-VALID (the diagram is the golden
@@ -154,11 +163,19 @@ fn validate_rule5_wrong_baseline() {
 // ============================ conform ============================
 
 #[test]
-fn conform_passes_golden_with_reference_adapter() {
-    let out = run(&[
-        "conform",
-        repo("fixtures/tap-and-bucket.json").to_str().unwrap(),
-    ]);
+fn conform_passes_every_committed_fixture_with_reference_adapter() {
+    let fixtures = json_files("fixtures");
+    let fixture_args: Vec<String> = fixtures
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let mut args: Vec<&str> = Vec::with_capacity(fixture_args.len() + 3);
+    args.push("conform");
+    args.extend(fixture_args.iter().map(String::as_str));
+    args.push("--engine");
+    args.push("reference");
+
+    let out = run(&args);
     assert!(out.status.success(), "stderr: {}", stderr(&out));
 }
 
@@ -174,6 +191,21 @@ fn conform_detects_mutated_expect_and_proves_independence() {
     assert!(
         stderr(&out).contains("adapter 5 != expected 0"),
         "expected adapter's independently-computed 5 in the diagnostic, got: {}",
+        stderr(&out)
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn conform_detects_mutated_bathtub_expect_and_proves_independence() {
+    let f = include_str!("../../../fixtures/bathtub-growth.json")
+        .replace("[0, 2, 3, 4, 5, 6]", "[0, 2, 3, 4, 5, 0]");
+    let path = temp_fixture("bathtub-wrong-value", &f);
+    let out = run(&["conform", path.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("adapter 6 != expected 0"),
+        "expected adapter's independently-computed 6 in the diagnostic, got: {}",
         stderr(&out)
     );
     let _ = std::fs::remove_file(&path);
