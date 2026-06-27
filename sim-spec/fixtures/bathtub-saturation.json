@@ -1,0 +1,17 @@
+{
+  "name": "bathtub saturation",
+  "description": "A fixed-rate drain asks for more than the pool's start-of-step snapshot; the pull saturates at the available amount and the pool never goes negative.",
+  "diagram": {
+    "version": 1,
+    "name": "bathtub saturation",
+    "nodes": [
+      { "id": "pool", "type": "pool", "label": "Tub", "showInChart": true, "resources": { "default": 1 } },
+      { "id": "drain", "type": "drain", "label": "Drain", "activationMode": "automatic" }
+    ],
+    "connections": [
+      { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "5" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 3 },
+  "expect": { "series": { "pool": [1, 0, 0, 0] } }
+}

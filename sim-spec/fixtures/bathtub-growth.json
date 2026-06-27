@@ -1,0 +1,19 @@
+{
+  "name": "bathtub growth",
+  "description": "A source pushes 2 into a pool while a drain pulls 1 from the start-of-step snapshot; over 5 steps the pool grows by 1 after the first fill.",
+  "diagram": {
+    "version": 1,
+    "name": "bathtub growth",
+    "nodes": [
+      { "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "label": "Tub", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "drain", "type": "drain", "label": "Drain", "activationMode": "automatic" }
+    ],
+    "connections": [
+      { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" },
+      { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "1" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 5 },
+  "expect": { "series": { "pool": [0, 2, 3, 4, 5, 6] } }
+}

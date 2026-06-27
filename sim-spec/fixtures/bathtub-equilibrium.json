@@ -1,0 +1,19 @@
+{
+  "name": "bathtub equilibrium",
+  "description": "A source pushes 1 into a pool while a drain pulls 1 from the start-of-step snapshot; the pool reaches equilibrium at 1.",
+  "diagram": {
+    "version": 1,
+    "name": "bathtub equilibrium",
+    "nodes": [
+      { "id": "src", "type": "source", "label": "Tap", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "label": "Tub", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "drain", "type": "drain", "label": "Drain", "activationMode": "automatic" }
+    ],
+    "connections": [
+      { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" },
+      { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "1" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 5 },
+  "expect": { "series": { "pool": [0, 1, 1, 1, 1, 1] } }
+}
