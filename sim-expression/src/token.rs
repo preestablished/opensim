@@ -7,13 +7,13 @@
 //!
 //! # Milestone 1 scope
 //!
-//! M1 recognizes exactly one token kind — a run of ASCII digits — with
-//! surrounding and separating whitespace skipped. Any other character cannot
-//! begin a supported M1 token and is rejected with [`LabelError::Parse`] rather
-//! than being half-tokenized: no tokens are pre-authored for deferred forms
-//! (`D`, `%`, `|`, `*`, `+`/`-`, comparisons, parentheses, `:`). Those forms
-//! surface as parse errors here in M1 and become real tokens, one form at a
-//! time, in later milestones.
+//! The current tokenizer recognizes two flow-rate token kinds: a run of ASCII
+//! digits and the exact lowercase keyword `all`. Surrounding and separating
+//! whitespace is skipped. Any other character cannot begin a supported token
+//! and is rejected with [`LabelError::Parse`] rather than being half-tokenized:
+//! no tokens are pre-authored for other deferred forms (`D`, `%`, `|`, `*`,
+//! `+`/`-`, comparisons, parentheses, `:`). Those forms surface as parse errors
+//! here and become real tokens, one form at a time, in later milestones.
 //!
 //! Tokenization is a pure function: it reads only its `&str` argument and holds
 //! no I/O or global state. Enforcing the single-rate grammar (an empty label
@@ -25,20 +25,22 @@ use crate::error::LabelError;
 
 /// A single lexical token of a label.
 ///
-/// In Milestone 1 the only kind is an integer literal; the enum grows additively
-/// as later grammar forms introduce their own tokens.
+/// The enum grows additively as later grammar forms introduce their own tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Token {
     /// A non-negative integer literal, parsed from a run of ASCII digits.
     Integer(i64),
+    /// The exact lowercase `all` flow-rate keyword.
+    All,
 }
 
 /// Tokenize a label string into its [`Token`] sequence.
 ///
 /// Whitespace (Unicode `White_Space`, not only ASCII) is skipped wherever it
-/// appears. A maximal run of ASCII digits becomes a [`Token::Integer`]. Any
-/// other character is rejected with [`LabelError::Parse`]. A digit run whose
-/// value does not fit in an `i64` is rejected with [`LabelError::OutOfRange`].
+/// appears. A maximal run of ASCII digits becomes a [`Token::Integer`]. The
+/// exact lowercase keyword `all` becomes [`Token::All`]. Any other character is
+/// rejected with [`LabelError::Parse`]. A digit run whose value does not fit in
+/// an `i64` is rejected with [`LabelError::OutOfRange`].
 ///
 /// The token carries the *parsed* `i64` value rather than the raw lexeme; for
 /// M1's single-integer grammar that is the only thing downstream needs, so the
@@ -79,6 +81,18 @@ pub(crate) fn tokenize(input: &str) -> Result<Vec<Token>, LabelError> {
             continue;
         }
 
+        if input[start..].starts_with("all") {
+            let end = start + "all".len();
+            let next = input[end..].chars().next();
+            if next.is_none_or(char::is_whitespace) {
+                for _ in 0.."all".len() {
+                    chars.next();
+                }
+                tokens.push(Token::All);
+                continue;
+            }
+        }
+
         return Err(LabelError::Parse(format!(
             "unexpected character {c:?} at byte {start}"
         )));
@@ -95,6 +109,12 @@ mod tests {
     fn tokenizes_a_plain_integer() {
         assert_eq!(tokenize("13"), Ok(vec![Token::Integer(13)]));
         assert_eq!(tokenize("0"), Ok(vec![Token::Integer(0)]));
+    }
+
+    #[test]
+    fn tokenizes_exact_lowercase_all_keyword() {
+        assert_eq!(tokenize("all"), Ok(vec![Token::All]));
+        assert_eq!(tokenize(" all "), Ok(vec![Token::All]));
     }
 
     #[test]
@@ -120,8 +140,27 @@ mod tests {
     }
 
     #[test]
+    fn separated_all_and_integer_each_tokenize() {
+        // The single-rate grammar is enforced by the parser; the lexer yields
+        // each standalone token.
+        assert_eq!(tokenize("all 1"), Ok(vec![Token::All, Token::Integer(1)]));
+        assert_eq!(tokenize("1 all"), Ok(vec![Token::Integer(1), Token::All]));
+        assert_eq!(tokenize("all all"), Ok(vec![Token::All, Token::All]));
+    }
+
+    #[test]
     fn rejects_trailing_garbage_with_parse_error() {
         assert!(matches!(tokenize("12x"), Err(LabelError::Parse(_))));
+    }
+
+    #[test]
+    fn rejects_non_exact_all_forms_with_parse_error() {
+        for bad in ["All", "ALL", "allx", "xall", "all_x"] {
+            assert!(
+                matches!(tokenize(bad), Err(LabelError::Parse(_))),
+                "expected Parse error for {bad:?}"
+            );
+        }
     }
 
     #[test]

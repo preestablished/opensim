@@ -5,23 +5,25 @@
 //! [`FlowRate`]. [`evaluate_flow_rate`] is the crate's single public entry point
 //! — the frozen API `sim-engine` links against.
 //!
-//! # Milestone 1 semantics
+//! # Flow-rate semantics
 //!
 //! - An absent, empty, or whitespace-only label evaluates to the default rate
 //!   `1` (per `04-connections.md`).
 //! - A fixed non-negative integer literal evaluates to that `i64`.
+//! - The exact lowercase `all` keyword evaluates to [`FlowRate::All`].
 //! - Anything else is a [`LabelError`]: malformed input and more-than-one
 //!   integer are [`LabelError::Parse`]; an integer magnitude that overflows
 //!   `i64` is [`LabelError::OutOfRange`].
 //!
 //! ## Which error variants are reachable in M1
 //!
-//! The error model defines three variants, but M1 only *produces* two of them.
-//! Because the M1 tokenizer has no grammar knowledge, every unrecognized
-//! character — a sign (`-3`), a dice/percent/interval marker (`D6`, `20%`), an
-//! operator — is a generic [`LabelError::Parse`], not a form-specific error.
-//! This is deliberate: the bootstrap spec forbids *half-parsing* deferred forms
-//! just to label them. Consequently:
+//! The error model defines three variants, but current flow-rate evaluation only
+//! *produces* two of them. Because the tokenizer has narrow grammar knowledge,
+//! every unrecognized character — a sign (`-3`), a dice/percent/interval marker
+//! (`D6`, `20%`), an operator, or an invalid `all` casing/identifier form — is
+//! a generic [`LabelError::Parse`], not a form-specific error. This is
+//! deliberate: the bootstrap spec forbids *half-parsing* deferred forms just to
+//! label them. Consequently:
 //!
 //! - [`LabelError::OutOfRange`] is reached only by integer overflow in M1.
 //! - [`LabelError::UnsupportedForm`] is defined for the frozen API but is **not
@@ -30,11 +32,10 @@
 //!
 //! # Determinism
 //!
-//! Evaluation is pure and deterministic. M1's fixed-integer form reads neither
-//! the [`Environment`] nor the [`Rng`],
-//! so its results are seed-independent; both are accepted only to satisfy the
-//! frozen signature so that state- and randomness-bearing forms need no API
-//! change later.
+//! Evaluation is pure and deterministic. Fixed-integer and `all` forms read
+//! neither the [`Environment`] nor the [`Rng`], so their results are
+//! seed-independent; both are accepted only to satisfy the frozen signature so
+//! that state- and randomness-bearing forms need no API change later.
 //!
 use crate::ast::Expr;
 use crate::env::Environment;
@@ -49,9 +50,6 @@ pub enum FlowRate {
     /// A fixed non-negative integer flow rate.
     Fixed(i64),
     /// Saturate to all resources available at the engine call site.
-    ///
-    /// Parsing this form is reserved for a later milestone; it is exposed now
-    /// so downstream consumers can compile against the widened public contract.
     All,
 }
 
@@ -60,9 +58,9 @@ pub enum FlowRate {
 /// This is the frozen public entry point. See the [module docs](self) for the
 /// full Milestone 1 semantics and error behavior.
 ///
-/// `env` and `rng` are part of the frozen signature but unused by M1's
-/// fixed-integer form; later grammar forms read them without changing this
-/// signature.
+/// `env` and `rng` are part of the frozen signature but unused by the current
+/// fixed-integer and `all` forms; later grammar forms read them without
+/// changing this signature.
 ///
 /// # Examples
 ///
@@ -103,16 +101,17 @@ pub fn evaluate_flow_rate(
 
 /// Parse a token slice into the M1 AST.
 ///
-/// An empty slice (absent/empty/whitespace-only label) yields the default rate;
-/// the lexer has already stripped whitespace, so the parser never sees it.
-/// Exactly one integer token yields that fixed rate. More than one token means
-/// trailing junk or multiple values, which the single-rate M1 grammar rejects.
+/// An empty slice (absent/empty/whitespace-only label) yields the default rate.
+/// Exactly one integer token yields that fixed rate; exactly one `all` token
+/// yields the all-resource form. More than one token means trailing junk or
+/// multiple values, which the single-rate grammar rejects.
 fn parse(tokens: &[Token]) -> Result<Expr, LabelError> {
     match tokens {
         [] => Ok(Expr::FixedRate(1)),
         // The tokenizer only produces non-negative integers (it does not
         // tokenize a sign), so `n >= 0` holds by construction here.
         [Token::Integer(n)] => Ok(Expr::FixedRate(*n)),
+        [Token::All] => Ok(Expr::All),
         _ => Err(LabelError::Parse(format!(
             "expected a single integer flow rate, found {} tokens",
             tokens.len()
@@ -124,6 +123,7 @@ fn parse(tokens: &[Token]) -> Result<Expr, LabelError> {
 fn eval(expr: &Expr) -> FlowRate {
     match *expr {
         Expr::FixedRate(n) => FlowRate::Fixed(n),
+        Expr::All => FlowRate::All,
     }
 }
 
@@ -175,6 +175,12 @@ mod tests {
     }
 
     #[test]
+    fn lowercase_all_evaluates_to_all_flow_rate() {
+        assert_eq!(eval_label("all"), Ok(FlowRate::All));
+        assert_eq!(eval_label(" all "), Ok(FlowRate::All));
+    }
+
+    #[test]
     fn i64_max_flows_through_public_api_and_one_past_overflows() {
         // Pin the overflow boundary at the public surface, not just the lexer.
         assert_eq!(
@@ -193,6 +199,12 @@ mod tests {
         assert!(matches!(eval_label("abc"), Err(LabelError::Parse(_))));
         // More than one integer (single-rate grammar).
         assert!(matches!(eval_label("1 2"), Err(LabelError::Parse(_))));
+        for bad in ["all 1", "1 all", "all all", "allx"] {
+            assert!(
+                matches!(eval_label(bad), Err(LabelError::Parse(_))),
+                "expected Parse for {bad:?}"
+            );
+        }
     }
 
     #[test]
@@ -200,6 +212,16 @@ mod tests {
         // Signs and deferred forms are not tokenized in M1, so they surface as
         // generic Parse errors rather than OutOfRange/UnsupportedForm.
         for bad in ["-3", "D6", "20%", "1|3", "2*3", "1:2"] {
+            assert!(
+                matches!(eval_label(bad), Err(LabelError::Parse(_))),
+                "expected Parse for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn all_keyword_is_lowercase_only() {
+        for bad in ["All", "ALL"] {
             assert!(
                 matches!(eval_label(bad), Err(LabelError::Parse(_))),
                 "expected Parse for {bad:?}"
@@ -223,6 +245,10 @@ mod tests {
         assert_eq!(
             evaluate_flow_rate("7", &TestEnv, &mut rng_a),
             evaluate_flow_rate("7", &TestEnv, &mut rng_b)
+        );
+        assert_eq!(
+            evaluate_flow_rate("all", &TestEnv, &mut rng_a),
+            Ok(FlowRate::All)
         );
         // ...and the RNG is never drawn from by M1's fixed-integer form.
         assert_eq!(rng_a.draws, 0);

@@ -1,21 +1,22 @@
 //! Integration tests for the public `evaluate_flow_rate` API.
 //!
 //! These exercise the crate exactly as a downstream consumer (`sim-engine`)
-//! would: through the frozen public surface only. They cover the Milestone 1
-//! fixed-rate form over both valid and malformed input, asserting that every
-//! bad label errors cleanly with no panic.
+//! would: through the frozen public surface only. They cover the fixed-rate and
+//! `all` flow-rate forms over both valid and malformed input, asserting that
+//! every bad label errors cleanly with no panic.
 //!
 //! ## A note on error variants
 //!
 //! The task that requested these tests phrased some expectations as "negative
 //! ⇒ out-of-range" and "deferred form ⇒ unsupported". The implemented (and
 //! reviewed) M1 evaluator deliberately surfaces both as [`LabelError::Parse`]:
-//! the M1 tokenizer has no grammar knowledge, and the spec forbids half-parsing
-//! a deferred form just to label it. `OutOfRange` is reached only by integer
-//! overflow, and `UnsupportedForm` is reserved for later milestones. These
-//! tests assert that actual, documented behavior.
+//! the tokenizer has narrow grammar knowledge, and the spec forbids
+//! half-parsing a deferred form just to label it. `OutOfRange` is reached only
+//! by integer overflow, and `UnsupportedForm` is reserved for later milestones.
+//! These tests assert that actual, documented behavior.
 
 use sim_expression::{evaluate_flow_rate, Environment, FlowRate, LabelError, Rng};
+use std::cell::Cell;
 
 /// Minimal environment: M1's fixed-integer form reads nothing from it.
 struct TestEnv;
@@ -25,6 +26,23 @@ impl Environment for TestEnv {
         None
     }
     fn default_die(&self) -> Option<u32> {
+        None
+    }
+}
+
+#[derive(Default)]
+struct CountingEnv {
+    reads: Cell<u64>,
+}
+
+impl Environment for CountingEnv {
+    fn node_value(&self, _id: &str) -> Option<f64> {
+        self.reads.set(self.reads.get() + 1);
+        None
+    }
+
+    fn default_die(&self) -> Option<u32> {
+        self.reads.set(self.reads.get() + 1);
         None
     }
 }
@@ -76,8 +94,35 @@ fn absent_empty_and_whitespace_only_default_to_one() {
 }
 
 #[test]
+fn lowercase_all_evaluates_to_all_flow_rate() {
+    assert_eq!(eval("all"), Ok(FlowRate::All));
+    assert_eq!(eval(" all "), Ok(FlowRate::All));
+}
+
+#[test]
+fn casing_variants_of_all_are_parse_errors() {
+    for label in ["All", "ALL", "aLl"] {
+        assert!(
+            matches!(eval(label), Err(LabelError::Parse(_))),
+            "expected Parse error for casing variant {label:?}"
+        );
+    }
+}
+
+#[test]
+fn adjacent_and_mixed_all_forms_are_parse_errors() {
+    for label in ["allx", "xall", "all 1", "1 all", "all all"] {
+        assert!(
+            matches!(eval(label), Err(LabelError::Parse(_))),
+            "expected Parse error for mixed all form {label:?}"
+        );
+    }
+}
+
+#[test]
 fn negative_is_a_clean_parse_error() {
-    // M1 does not tokenize a sign, so "-1" is a parse error (not out-of-range).
+    // The tokenizer does not tokenize a sign, so "-1" is a parse error (not
+    // out-of-range).
     assert!(matches!(eval("-1"), Err(LabelError::Parse(_))));
 }
 
@@ -98,23 +143,12 @@ fn trailing_garbage_and_multiple_integers_are_parse_errors() {
 #[test]
 fn deferred_forms_error_rather_than_half_evaluating() {
     // Each deferred grammar form must error cleanly (no panic, no partial
-    // evaluation). In M1 they are generic Parse errors.
-    for label in ["D6", "20%", "1|4", "2*D3", "+2", ">=4", "all"] {
+    // evaluation). They are generic Parse errors.
+    for label in ["D6", "20%", "1|4", "2*D3", "+2", ">=4"] {
         let result = eval(label);
         assert!(
             matches!(result, Err(LabelError::Parse(_))),
             "expected Parse error for deferred form {label:?}, got {result:?}"
-        );
-    }
-}
-
-#[test]
-fn all_label_is_not_parsed_until_the_all_milestone() {
-    for label in ["all", " all ", "All", "ALL"] {
-        let result = eval(label);
-        assert!(
-            matches!(result, Err(LabelError::Parse(_))),
-            "expected Parse error for reserved all form {label:?}, got {result:?}"
         );
     }
 }
@@ -146,6 +180,20 @@ fn evaluation_never_draws_from_the_rng() {
         evaluate_flow_rate("", &TestEnv, &mut rng),
         Ok(FlowRate::Fixed(1))
     );
+    assert_eq!(
+        evaluate_flow_rate("all", &TestEnv, &mut rng),
+        Ok(FlowRate::All)
+    );
+    assert_eq!(rng.draws, 0);
+}
+
+#[test]
+fn all_classification_does_not_read_environment() {
+    let env = CountingEnv::default();
+    let mut rng = CountingRng { draws: 0 };
+
+    assert_eq!(evaluate_flow_rate("all", &env, &mut rng), Ok(FlowRate::All));
+    assert_eq!(env.reads.get(), 0);
     assert_eq!(rng.draws, 0);
 }
 
