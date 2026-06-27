@@ -40,6 +40,120 @@ impl RunResult {
     }
 }
 
+/// Per-step statistics across all iterations for one charted node.
+///
+/// `std` is the population standard deviation, dividing by `N` iterations (not
+/// by `N - 1`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StepStats {
+    pub min: i64,
+    pub max: i64,
+    pub sum: i64,
+    pub mean: f64,
+    pub median: f64,
+    pub std: f64,
+}
+
+/// Multiple-run result: per-charted-node iteration matrix plus per-step stats.
+///
+/// The `series` map is the batch matrix: node id -> ordered iteration rows,
+/// where each row is the single-run series for that iteration. The `stats` map
+/// has one [`StepStats`] value per step index for the same node ids.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BatchResult {
+    iterations: u64,
+    series: BTreeMap<String, Vec<Vec<i64>>>,
+    stats: BTreeMap<String, Vec<StepStats>>,
+}
+
+impl BatchResult {
+    /// Build a batch result from an already ordered per-node iteration matrix.
+    pub(crate) fn from_matrix(iterations: u64, series: BTreeMap<String, Vec<Vec<i64>>>) -> Self {
+        let stats = series
+            .iter()
+            .map(|(node_id, rows)| (node_id.clone(), stats_for_rows(rows)))
+            .collect();
+
+        BatchResult {
+            iterations,
+            series,
+            stats,
+        }
+    }
+
+    /// Number of iterations represented by this batch.
+    pub fn iterations(&self) -> u64 {
+        self.iterations
+    }
+
+    /// The per-node iteration matrix, keyed deterministically by node id.
+    pub fn matrix(&self) -> &BTreeMap<String, Vec<Vec<i64>>> {
+        &self.series
+    }
+
+    /// Alias for the serialized matrix field.
+    pub fn series(&self) -> &BTreeMap<String, Vec<Vec<i64>>> {
+        &self.series
+    }
+
+    /// Per-step statistics for each charted node.
+    pub fn stats(&self) -> &BTreeMap<String, Vec<StepStats>> {
+        &self.stats
+    }
+}
+
+fn stats_for_rows(rows: &[Vec<i64>]) -> Vec<StepStats> {
+    let Some(first_row) = rows.first() else {
+        return Vec::new();
+    };
+
+    (0..first_row.len())
+        .map(|step| {
+            let values: Vec<i64> = rows.iter().map(|row| row[step]).collect();
+            stats_for_values(values)
+        })
+        .collect()
+}
+
+fn stats_for_values(mut values: Vec<i64>) -> StepStats {
+    debug_assert!(!values.is_empty());
+
+    let iterations = values.len() as f64;
+    let min = values.iter().copied().min().unwrap_or(0);
+    let max = values.iter().copied().max().unwrap_or(0);
+    let sum = values
+        .iter()
+        .copied()
+        .fold(0i64, |acc, value| acc.saturating_add(value));
+    let mean = sum as f64 / iterations;
+
+    values.sort_unstable();
+    let median = if values.len() % 2 == 1 {
+        values[values.len() / 2] as f64
+    } else {
+        let right = values.len() / 2;
+        (values[right - 1] as f64 + values[right] as f64) / 2.0
+    };
+
+    let variance = values
+        .iter()
+        .map(|value| {
+            let delta = *value as f64 - mean;
+            delta * delta
+        })
+        .sum::<f64>()
+        / iterations;
+
+    StepStats {
+        min,
+        max,
+        sum,
+        mean,
+        median,
+        std: variance.sqrt(),
+    }
+}
+
 /// Append-only recorder the step loop uses to build a [`RunResult`].
 ///
 /// Seeded with the charted node ids (one empty series each); the resulting

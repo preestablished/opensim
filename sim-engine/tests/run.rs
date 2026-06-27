@@ -3,7 +3,8 @@
 //! Drives the full public API — `load` then `run` — and checks the golden tap &
 //! bucket result plus the step-index, determinism, and mode-rejection rules.
 
-use sim_engine::{load, load_value, run, EngineError, RunParams};
+use sim_engine::{load, load_value, run, run_multiple, EngineError, MultiRunParams, RunParams};
+use sim_expression::Rng;
 
 /// The canonical tap & bucket diagram from sim-spec/docs/contract-m1.md.
 const TAP_AND_BUCKET: &str = r#"{
@@ -123,6 +124,14 @@ fn params(mode: &str, seed: u64, steps: u64) -> RunParams {
         mode: mode.to_string(),
         seed,
         steps,
+    }
+}
+
+fn multi_params(seed: u64, steps: u64, iterations: u64) -> MultiRunParams {
+    MultiRunParams {
+        seed,
+        steps,
+        iterations,
     }
 }
 
@@ -466,6 +475,138 @@ fn run_params_deserialize_from_the_contract_run_block() {
 fn run_params_rejects_unknown_field() {
     let r: Result<RunParams, _> =
         serde_json::from_str(r#"{ "mode": "quick", "seed": 0, "steps": 5, "extra": true }"#);
+    assert!(
+        r.is_err(),
+        "deny_unknown_fields should reject the extra key"
+    );
+}
+
+#[test]
+fn multiple_run_fixed_rate_matrix_stats_and_reproducibility_are_pinned() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "2" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let batch = run_multiple(&diagram, multi_params(0, 3, 4)).unwrap();
+    assert_eq!(batch.iterations(), 4);
+    assert_eq!(
+        batch.matrix()["pool"],
+        vec![
+            vec![0, 2, 4, 6],
+            vec![0, 2, 4, 6],
+            vec![0, 2, 4, 6],
+            vec![0, 2, 4, 6],
+        ]
+    );
+
+    for (step, expected) in [0, 2, 4, 6].into_iter().enumerate() {
+        let stats = &batch.stats()["pool"][step];
+        assert_eq!(stats.min, expected);
+        assert_eq!(stats.max, expected);
+        assert_eq!(stats.sum, expected * 4);
+        assert_eq!(stats.mean, expected as f64);
+        assert_eq!(stats.median, expected as f64);
+        assert_eq!(stats.std, 0.0);
+    }
+
+    assert_eq!(
+        batch,
+        run_multiple(&diagram, multi_params(0, 3, 4)).unwrap()
+    );
+    assert_eq!(
+        batch.matrix(),
+        run_multiple(&diagram, multi_params(u64::MAX, 3, 4))
+            .unwrap()
+            .matrix(),
+        "fixed-rate batches are independent of the base seed"
+    );
+}
+
+#[test]
+fn multiple_run_seed_derivation_matches_contract_vector() {
+    let mut rng = sim_engine::rng::SeededRng::new(0);
+    let seeds: Vec<u64> = (0..4).map(|_| rng.next_u64()).collect();
+    assert_eq!(
+        seeds,
+        vec![
+            0xe220_a839_7b1d_cdaf,
+            0x6e78_9e6a_a1b9_65f4,
+            0x06c4_5d18_8009_454f,
+            0xf88b_b8a8_724c_81ec,
+        ]
+    );
+}
+
+#[test]
+fn multiple_run_d6_matrix_matches_derived_single_runs_and_widens() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/monte-carlo-d6-source.json");
+    let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    let diagram = load_value(fixture["diagram"].clone()).unwrap();
+    let batch = run_multiple(&diagram, multi_params(0, 4, 4)).unwrap();
+
+    let expected_matrix = vec![
+        vec![0, 4, 7, 13, 14],
+        vec![0, 3, 4, 7, 10],
+        vec![0, 3, 8, 10, 16],
+        vec![0, 5, 9, 11, 15],
+    ];
+    assert_eq!(batch.matrix()["pool"], expected_matrix);
+
+    let seeds = [
+        0xe220_a839_7b1d_cdaf,
+        0x6e78_9e6a_a1b9_65f4,
+        0x06c4_5d18_8009_454f,
+        0xf88b_b8a8_724c_81ec,
+    ];
+    let single_rows: Vec<Vec<i64>> = seeds
+        .into_iter()
+        .map(|seed| run(&diagram, params("quick", seed, 4)).unwrap().series()["pool"].clone())
+        .collect();
+    assert_eq!(batch.matrix()["pool"], single_rows);
+
+    let stats = &batch.stats()["pool"];
+    assert_eq!(stats[0].std, 0.0);
+    assert!(
+        stats[4].std > stats[1].std,
+        "final sampled distribution should be wider than the first step"
+    );
+    assert_eq!(stats[4].min, 10);
+    assert_eq!(stats[4].max, 16);
+    assert_eq!(stats[4].sum, 55);
+}
+
+#[test]
+fn multiple_run_rejects_zero_iterations() {
+    let diagram = load(TAP_AND_BUCKET).unwrap();
+    let err = run_multiple(&diagram, multi_params(0, 3, 0)).unwrap_err();
+    match err {
+        EngineError::Validation(v) => {
+            assert!(v.iter().any(|m| m.contains("iterations")), "got: {v:?}");
+        }
+        other => panic!("expected Validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn multi_run_params_deserialize_as_closed_object() {
+    let params: MultiRunParams =
+        serde_json::from_str(r#"{ "seed": 0, "steps": 3, "iterations": 4 }"#).unwrap();
+    assert_eq!(params.seed, 0);
+    assert_eq!(params.steps, 3);
+    assert_eq!(params.iterations, 4);
+
+    let r: Result<MultiRunParams, _> =
+        serde_json::from_str(r#"{ "seed": 0, "steps": 3, "iterations": 4, "extra": true }"#);
     assert!(
         r.is_err(),
         "deny_unknown_fields should reject the extra key"

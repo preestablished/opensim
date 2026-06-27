@@ -32,9 +32,9 @@ use crate::error::EngineError;
 use crate::flow::resolve_flow_rate;
 use crate::model::{Diagram, OverflowAction};
 use crate::nodes::NodeState;
-use crate::result::{RunRecorder, RunResult};
+use crate::result::{BatchResult, RunRecorder, RunResult};
 use crate::rng::SeededRng;
-use sim_expression::FlowRate;
+use sim_expression::{FlowRate, Rng};
 
 /// Parameters for one run, matching the frozen adapter-input `run` block
 /// (`sim-spec/docs/contract-m1.md` §4).
@@ -50,6 +50,21 @@ pub struct RunParams {
     pub seed: u64,
     /// Number of executed steps `N`; the recorded series has `N + 1` entries.
     pub steps: u64,
+}
+
+/// Parameters for a deterministic Monte Carlo batch.
+///
+/// `seed` is the base seed used only to derive per-iteration quick-run seeds.
+/// The object is closed (`deny_unknown_fields`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MultiRunParams {
+    /// Base seed for deriving the ordered per-iteration seed stream.
+    pub seed: u64,
+    /// Number of executed steps `N`; every row has `N + 1` entries.
+    pub steps: u64,
+    /// Number of independent quick-run iterations. Must be at least 1.
+    pub iterations: u64,
 }
 
 /// Play a run over a validated diagram, producing its per-charted-node series.
@@ -201,6 +216,44 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
     }
 
     Ok(recorder.finish())
+}
+
+/// Play a deterministic Monte Carlo batch over a validated diagram.
+///
+/// This derives one quick-run seed per iteration from a SplitMix64 stream seeded
+/// with `params.seed`, then delegates each row to [`run`]. The returned
+/// [`BatchResult`] carries the ordered per-node matrix and population per-step
+/// statistics.
+pub fn run_multiple(diagram: &Diagram, params: MultiRunParams) -> Result<BatchResult, EngineError> {
+    if params.iterations == 0 {
+        return Err(EngineError::Validation(vec![
+            "run.iterations must be at least 1".to_string(),
+        ]));
+    }
+
+    let mut seed_gen = SeededRng::new(params.seed);
+    let mut matrix: BTreeMap<String, Vec<Vec<i64>>> = BTreeMap::new();
+
+    for _iteration in 0..params.iterations {
+        let seed = seed_gen.next_u64();
+        let row = run(
+            diagram,
+            RunParams {
+                mode: "quick".to_string(),
+                seed,
+                steps: params.steps,
+            },
+        )?;
+
+        for (node_id, series) in row.series() {
+            matrix
+                .entry(node_id.clone())
+                .or_default()
+                .push(series.clone());
+        }
+    }
+
+    Ok(BatchResult::from_matrix(params.iterations, matrix))
 }
 
 fn free_space(
