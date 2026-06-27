@@ -4,6 +4,9 @@ This handoff is for the next cross-repo rollout step in `../sim-engine`.
 `sim-expression` now classifies fixed flow rates and the lowercase `all` form;
 `sim-engine` must resolve `all` against engine state.
 
+Do not edit `../sim-engine` from this repository. This repo carries only the
+durable handoff artifact; implementation belongs in the `sim-engine` repo.
+
 ## Validated `sim-expression` Contract
 
 The public API is:
@@ -38,7 +41,7 @@ Current behavior:
 - Fixed-rate and `all` classification read neither `Environment` nor `Rng`.
   `sim-expression` does not inspect origin pool availability.
 
-Examples:
+Examples below assume existing `env` and `rng` bindings at the call site:
 
 ```rust
 assert_eq!(evaluate_flow_rate("13", env, rng), Ok(FlowRate::Fixed(13)));
@@ -66,6 +69,7 @@ match evaluate_flow_rate(label, env, rng)? {
         // supply at the engine call site.
         Ok(available_from_connected_origin_pool)
     }
+    _ => Err(unexpected_future_flow_rate_variant_error),
 }
 ```
 
