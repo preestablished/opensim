@@ -114,7 +114,7 @@ fn parse(tokens: &[Token]) -> Result<Expr, LabelError> {
         [Token::Integer(n)] => Ok(Expr::FixedRate(*n)),
         [Token::All] => Ok(Expr::All),
         _ => Err(LabelError::Parse(format!(
-            "expected a single integer flow rate, found {} tokens",
+            "expected a single flow-rate form, found {} tokens",
             tokens.len()
         ))),
     }

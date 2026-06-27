@@ -9,22 +9,21 @@ This crate is a plain, dependency-free Rust library. It is structured as a
 `tokenizer → AST → evaluator` pipeline so that new grammar forms are added
 *additively* while preserving the public `FlowRate` return contract.
 
-## Milestone 1 scope
+## Current flow-rate scope
 
-M1 implements fixed non-negative integer flow rates (`0`, `2`, `13`) and the
-lowercase `all` flow-rate form. An absent, empty, or whitespace-only label
+The crate implements fixed non-negative integer flow rates (`0`, `2`, `13`) and
+the lowercase `all` flow-rate form. An absent, empty, or whitespace-only label
 evaluates to the default rate **`1`**. Every other grammar form (dice,
 intervals, multipliers, percentages, conditions and ranges, modifiers,
 triggers, the math function library, register formulas) and any WASM build are
 deferred to later milestones and are added one form at a time. See the crate
 docs (`cargo doc --open`) for the per-module roadmap.
 
-## Public API (frozen for M1)
+## Public API
 
-`sim-engine` (milestone #3) links this crate directly and depends on the
-following names. **They are frozen for M1**: internal details may be refined,
-but **renaming any of them is a breaking change that must be coordinated with
-the `sim-engine` M1 prompt**, which is written against these exact names.
+`sim-engine` links this crate directly and depends on the following names.
+Internal details may be refined, but renaming any of them is a breaking change
+that must be coordinated with downstream engine work.
 
 ```rust,ignore
 pub fn evaluate_flow_rate(
@@ -100,20 +99,21 @@ change.
 | `all` (including surrounding whitespace) | `Ok(FlowRate::All)` |
 | `All`, `ALL`, mixed or adjacent `all` forms | `Err(LabelError::Parse)` |
 | malformed / non-numeric / trailing junk / more than one integer | `Err(LabelError::Parse)` |
-| a sign or a deferred grammar form (`"-3"`, `"D6"`, `"20%"`, …) | `Err(LabelError::Parse)` in M1 |
+| a sign or a deferred grammar form (`"-3"`, `"D6"`, `"20%"`, …) | `Err(LabelError::Parse)` |
 | an integer whose magnitude overflows `i64` | `Err(LabelError::OutOfRange)` |
 
 Evaluation **never panics** on malformed input — every bad label returns an
 `Err(LabelError)`.
 
-**Which error variants M1 actually produces.** The M1 tokenizer has narrow
-grammar knowledge for integer literals and the exact lowercase `all` keyword,
-so signs, deferred-form markers, and invalid identifier/casing forms surface as
-generic `Parse` errors rather than being half-parsed into form-specific errors.
-Consequently `OutOfRange` is reached only by integer overflow, and
-`UnsupportedForm` is defined for the frozen API but **not produced** in M1 — it
-is reserved for later milestones that recognize a specific deferred form and
-reject it by name. Match on the variant, not on the (unstable) message text.
+**Which error variants current flow-rate evaluation produces.** The tokenizer
+has narrow grammar knowledge for integer literals and the exact lowercase `all`
+keyword, so signs, deferred-form markers, and invalid identifier/casing forms
+surface as generic `Parse` errors rather than being half-parsed into
+form-specific errors. Consequently `OutOfRange` is reached only by integer
+overflow, and `UnsupportedForm` is defined for the frozen API but **not
+produced** by current flow-rate evaluation — it is reserved for later milestones
+that recognize a specific deferred form and reject it by name. Match on the
+variant, not on the (unstable) message text.
 
 ## Determinism
 

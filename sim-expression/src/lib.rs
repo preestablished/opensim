@@ -54,7 +54,7 @@
 //! seed-independent; both interfaces still exist now so later forms slot in
 //! without an API change. Cross-repo rollout order: land this `sim-expression`
 //! contract first, then update `sim-engine/src/flow.rs` to consume
-//! [`FlowRate`] instead of a raw integer.
+//! [`FlowRate::Fixed(i64)`](FlowRate::Fixed) and [`FlowRate::All`].
 
 // --- Module declarations -------------------------------------------------
 //
