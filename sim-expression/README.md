@@ -2,23 +2,26 @@
 
 The label and expression engine for the node-based resource-economy simulation
 platform. It turns a connection's **label** — a small string such as `"2"`,
-`"D6"`, `"13"`, or absent — into a deterministic flow-rate value that the
-simulation engine (`sim-engine`) consumes.
+`"D6"`, `"13"`, `">=4"`, or absent — into a deterministic flow-rate value or
+activator condition result that the simulation engine (`sim-engine`) consumes.
 
 This crate is a plain, dependency-free Rust library. It is structured as a
 `tokenizer → AST → evaluator` pipeline so that new grammar forms are added
-*additively* while preserving the public `FlowRate` return contract.
+*additively* while preserving the frozen public API contracts.
 
-## Current flow-rate scope
+## Current label scope
 
 The crate implements fixed non-negative integer flow rates (`0`, `2`, `13`),
 dice flow rates (`D`, `D6`, `2D`, `2D6`), and the lowercase `all` flow-rate
 form. An absent, empty, or whitespace-only label evaluates to the default rate
-**`1`**. Every other grammar form (intervals, multipliers, percentages,
-conditions and ranges, modifiers, triggers, the math function library, register
-formulas) and any WASM build are deferred to later milestones and are added one
-form at a time. See the crate docs (`cargo doc --open`) for the per-module
-roadmap.
+**`1`**.
+
+The crate also implements activator condition labels: `==N`, `!=N`, `>=N`,
+`<=N`, `>N`, `<N`, `=N`, and a bare `N` interpreted as equality in condition
+context. Every other grammar form (intervals, multipliers, percentages, ranges,
+modifiers, triggers, the math function library, register formulas) and any WASM
+build are deferred to later milestones and are added one form at a time. See the
+crate docs (`cargo doc --open`) for the per-module roadmap.
 
 ## Public API
 
@@ -32,6 +35,8 @@ pub fn evaluate_flow_rate(
     env: &impl Environment,
     rng: &mut impl Rng,
 ) -> Result<FlowRate, LabelError>;
+
+pub fn evaluate_condition(label: &str, value: i64) -> Result<bool, LabelError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -60,7 +65,7 @@ pub enum LabelError {
 ### Usage
 
 ```rust
-use sim_expression::{evaluate_flow_rate, Environment, FlowRate, Rng};
+use sim_expression::{evaluate_condition, evaluate_flow_rate, Environment, FlowRate, Rng};
 
 struct NoEnv;
 impl Environment for NoEnv {
@@ -78,10 +83,14 @@ assert_eq!(evaluate_flow_rate("13", &NoEnv, &mut rng), Ok(FlowRate::Fixed(13)));
 assert_eq!(evaluate_flow_rate("",   &NoEnv, &mut rng), Ok(FlowRate::Fixed(1))); // absent => default 1
 assert_eq!(evaluate_flow_rate("all", &NoEnv, &mut rng), Ok(FlowRate::All));
 assert_eq!(evaluate_flow_rate("D6",  &NoEnv, &mut rng), Ok(FlowRate::Fixed(1)));
+
+assert_eq!(evaluate_condition(">=3", 4), Ok(true));
+assert_eq!(evaluate_condition("4", 4), Ok(true)); // bare integer => ==4 in condition context
 ```
 
 > The canonical, machine-tested version of this example is the doctest on
-> `evaluate_flow_rate` (`src/eval.rs`); keep the two in sync.
+> `evaluate_flow_rate` / `evaluate_condition` (`src/eval.rs`); keep the two in
+> sync.
 
 ### Injected interfaces
 
@@ -89,6 +98,9 @@ assert_eq!(evaluate_flow_rate("D6",  &NoEnv, &mut rng), Ok(FlowRate::Fixed(1)));
 run is reproducible from its seed and evaluation stays unit-testable.
 Fixed-integer and `all` forms read **neither** at runtime. Dice forms draw from
 `Rng`; bare `D`/`yD` also read `Environment::default_die()`.
+
+Condition evaluation takes no injected interfaces. The engine supplies the
+origin node's current integer value directly as the `value` argument.
 
 ## Semantics and the error model
 
@@ -99,11 +111,19 @@ Fixed-integer and `all` forms read **neither** at runtime. Dice forms draw from
 | dice (`"D6"`, `"2D6"`) | `Ok(FlowRate::Fixed(sum))` after seeded die rolls |
 | bare dice (`"D"`, `"2D"`) with a default die | `Ok(FlowRate::Fixed(sum))` after seeded die rolls |
 | `all` (including surrounding whitespace) | `Ok(FlowRate::All)` |
+| condition (`"==3"`, `"!=3"`, `">=3"`, `"<3"`, `"=3"`) | `Ok(bool)` from `evaluate_condition(label, value)` |
+| bare integer condition (`"3"`) | `Ok(value == 3)` from `evaluate_condition` |
 | `All`, `ALL`, mixed or adjacent `all` forms | `Err(LabelError::Parse)` |
 | malformed / non-numeric / trailing junk / more than one integer | `Err(LabelError::Parse)` |
 | a sign or a deferred grammar form (`"-3"`, `"20%"`, …) | `Err(LabelError::Parse)` |
 | an integer whose magnitude overflows `i64` or dice magnitude overflows `u32` | `Err(LabelError::OutOfRange)` |
 | `D0`, `2D0`, or bare dice without a default die | `Err(LabelError::OutOfRange)` |
+
+Flow-rate and condition labels are context-separated. A bare integer is valid in
+both contexts, but `evaluate_flow_rate("3", ...)` returns
+`FlowRate::Fixed(3)`, while `evaluate_condition("3", value)` tests
+`value == 3`. A comparison label passed to `evaluate_flow_rate` is a parse
+error.
 
 Evaluation **never panics** on malformed input — every bad label returns an
 `Err(LabelError)`.
@@ -123,14 +143,14 @@ Evaluation is deterministic given the injected environment and PRNG stream.
 Fixed-integer and `all` forms use no randomness, so the injected `Rng` is never
 drawn from for those labels. Dice forms use the contract-pinned modulo-rejection
 roll algorithm; the engine owns cross-connection draw order, and a single label
-draws left-to-right (`2D6` draws twice).
+draws left-to-right (`2D6` draws twice). Conditions are pure functions of
+`(label, value)`.
 
 ## Cross-repo rollout
 
 Land this `sim-expression` contract first. The follow-up `sim-engine` change
-updates `sim-engine/src/flow.rs` to consume `FlowRate::Fixed(i64)` and
-`FlowRate::All`, resolving `All` against origin pool availability at the engine
-call site.
+updates `sim-engine` to consume the frozen flow-rate and condition entry points
+at the relevant engine call sites.
 
 ## Building and testing
 

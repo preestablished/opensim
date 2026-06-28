@@ -3,20 +3,37 @@
 //! The AST is the intermediate representation between the [`token`](crate::token)izer
 //! and the [`eval`](crate::eval)uator. It is an internal implementation detail
 //! of the pipeline — the crate's public contract is the
-//! [`evaluate_flow_rate`](crate::eval) entry point, not this tree — so the AST
-//! type is `pub(crate)` rather than part of the frozen public surface. The
+//! [`evaluate_flow_rate`](crate::eval) and
+//! [`evaluate_condition`](crate::eval) entry points, not this tree — so the AST
+//! types are `pub(crate)` rather than part of the frozen public surface. The
 //! `ast` module itself stays `pub` only so the crate-level documentation can
 //! link to it alongside `token` and `eval`; it intentionally exposes no public
 //! items.
 //!
 //! # Additive growth
 //!
-//! The current AST has a fixed non-negative integer flow-rate node, a dice
-//! flow-rate node, and the resource-connection `all` flow-rate node. Later
-//! grammar forms (intervals, multipliers, percentages, conditions, ranges,
-//! modifiers, triggers, function calls) are added as *new* `Expr` variants
-//! without changing the public evaluation API. No placeholder variants for
-//! those deferred forms exist now.
+//! The current AST has fixed, dice, and `all` flow-rate nodes plus an
+//! activator-condition comparison node. Later grammar forms (intervals,
+//! multipliers, percentages, ranges, modifiers, triggers, function calls) are
+//! added as *new* `Expr` variants without changing the public evaluation API.
+//! No placeholder variants for those deferred forms exist now.
+
+/// A condition comparison operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConditionOp {
+    /// Equality, produced by `==`, `=`, or a bare integer condition.
+    Equal,
+    /// Inequality, produced by `!=`.
+    NotEqual,
+    /// Greater-than-or-equal, produced by `>=`.
+    GreaterOrEqual,
+    /// Less-than-or-equal, produced by `<=`.
+    LessOrEqual,
+    /// Greater-than, produced by `>`.
+    GreaterThan,
+    /// Less-than, produced by `<`.
+    LessThan,
+}
 
 /// A parsed label expression.
 ///
@@ -37,6 +54,13 @@ pub(crate) enum Expr {
     Dice { count: u32, sides: Option<u32> },
     /// The lowercase `all` flow-rate form.
     All,
+    /// Activator condition comparison over the origin node's current value.
+    Condition {
+        /// The comparison operator.
+        op: ConditionOp,
+        /// The non-negative integer threshold.
+        threshold: i64,
+    },
 }
 
 #[cfg(test)]
@@ -56,6 +80,13 @@ mod tests {
             }
         );
         assert_ne!(Expr::FixedRate(13), Expr::All);
+        assert_ne!(
+            Expr::FixedRate(13),
+            Expr::Condition {
+                op: ConditionOp::Equal,
+                threshold: 13
+            }
+        );
         // Debug is available (used in evaluator error context / test failures).
         assert_eq!(format!("{:?}", Expr::FixedRate(2)), "FixedRate(2)");
         assert_eq!(
@@ -69,5 +100,32 @@ mod tests {
             "Dice { count: 2, sides: Some(6) }"
         );
         assert_eq!(format!("{:?}", Expr::All), "All");
+    }
+
+    #[test]
+    fn condition_derives_behave() {
+        let condition = Expr::Condition {
+            op: ConditionOp::GreaterOrEqual,
+            threshold: 3,
+        };
+        assert_eq!(condition, condition.clone());
+        assert_ne!(
+            condition,
+            Expr::Condition {
+                op: ConditionOp::GreaterThan,
+                threshold: 3,
+            }
+        );
+        assert_ne!(
+            condition,
+            Expr::Condition {
+                op: ConditionOp::GreaterOrEqual,
+                threshold: 4,
+            }
+        );
+        assert_eq!(
+            format!("{condition:?}"),
+            "Condition { op: GreaterOrEqual, threshold: 3 }"
+        );
     }
 }

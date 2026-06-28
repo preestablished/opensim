@@ -1,9 +1,10 @@
-//! The evaluator and the public [`evaluate_flow_rate`] entry point.
+//! The evaluator and the public [`evaluate_flow_rate`] /
+//! [`evaluate_condition`] entry points.
 //!
 //! This module ties the pipeline together: it parses the [`token`](crate::token)
-//! stream into an [`ast`](crate::ast) node and evaluates that node to a
-//! [`FlowRate`]. [`evaluate_flow_rate`] is the crate's single public entry point
-//! — the frozen API `sim-engine` links against.
+//! stream into an [`ast`](crate::ast) node and evaluates that node to a public
+//! result. [`evaluate_flow_rate`] and [`evaluate_condition`] are frozen public
+//! APIs that `sim-engine` links against.
 //!
 //! # Flow-rate semantics
 //!
@@ -17,6 +18,18 @@
 //! - Anything else is a [`LabelError`]: malformed input and more-than-one
 //!   flow-rate form are [`LabelError::Parse`]; integer/dice magnitudes that
 //!   overflow or invalid die face counts are [`LabelError::OutOfRange`].
+//!
+//! # Condition semantics
+//!
+//! - A condition label is an operator plus a non-negative integer threshold:
+//!   `==N`, `!=N`, `>=N`, `<=N`, `>N`, `<N`, or `=N`.
+//! - A bare integer `N` is equality (`==N`) in activator/gate-trigger context.
+//! - The left-hand side is implicit: callers pass the origin node's current
+//!   integer value as the `value` argument to [`evaluate_condition`].
+//! - Conditions are deterministic and read no [`Environment`] and draw no
+//!   [`Rng`].
+//! - Ranges and richer expression forms are not part of this entry point yet and
+//!   return [`LabelError::Parse`].
 //!
 //! ## Which error variants are reachable now
 //!
@@ -42,11 +55,11 @@
 //! draws. Dice forms draw from the RNG; bare dice forms also read the
 //! environment's default die.
 //!
-use crate::ast::Expr;
+use crate::ast::{ConditionOp, Expr};
 use crate::env::Environment;
 use crate::error::LabelError;
 use crate::rng::Rng;
-use crate::token::{tokenize, Token};
+use crate::token::{tokenize, tokenize_condition, Token};
 
 /// A classified resource flow-rate label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +113,34 @@ pub fn evaluate_flow_rate(
     eval(&expr, env, rng)
 }
 
+/// Evaluate an activator condition `label` against an integer `value`.
+///
+/// This is the frozen public entry point for condition labels. The supplied
+/// `value` is the origin node's current value; the label contains only the
+/// operator and threshold. Conditions are deterministic, so this entry point
+/// takes no [`Environment`] and no [`Rng`].
+///
+/// Supported forms are `==N`, `!=N`, `>=N`, `<=N`, `>N`, `<N`, `=N`, and a bare
+/// `N` interpreted as equality. `N` must be a non-negative integer that fits in
+/// `i64`. Malformed condition labels return [`LabelError::Parse`]; over-range
+/// thresholds return [`LabelError::OutOfRange`].
+///
+/// # Examples
+///
+/// ```
+/// use sim_expression::evaluate_condition;
+///
+/// assert_eq!(evaluate_condition(">=3", 4), Ok(true));
+/// assert_eq!(evaluate_condition("<3", 4), Ok(false));
+/// assert_eq!(evaluate_condition("=4", 4), Ok(true));
+/// assert_eq!(evaluate_condition("4", 4), Ok(true)); // bare integer means ==4
+/// ```
+pub fn evaluate_condition(label: &str, value: i64) -> Result<bool, LabelError> {
+    let tokens = tokenize_condition(label)?;
+    let expr = parse_condition(&tokens)?;
+    eval_condition(&expr, value)
+}
+
 /// Parse a token slice into the flow-rate AST.
 ///
 /// An empty slice (absent/empty/whitespace-only label) yields the default rate.
@@ -125,6 +166,40 @@ fn parse(tokens: &[Token]) -> Result<Expr, LabelError> {
     }
 }
 
+/// Parse a token slice into the condition AST.
+///
+/// Exactly one integer token is a bare-equality condition. Exactly one
+/// comparison operator followed by exactly one integer is an explicit
+/// comparison condition. Every other token shape is malformed in condition
+/// context.
+fn parse_condition(tokens: &[Token]) -> Result<Expr, LabelError> {
+    let condition = match tokens {
+        [Token::Integer(threshold)] => Some((ConditionOp::Equal, *threshold)),
+        [Token::Equal, Token::Integer(threshold)] => Some((ConditionOp::Equal, *threshold)),
+        [Token::NotEqual, Token::Integer(threshold)] => Some((ConditionOp::NotEqual, *threshold)),
+        [Token::GreaterOrEqual, Token::Integer(threshold)] => {
+            Some((ConditionOp::GreaterOrEqual, *threshold))
+        }
+        [Token::LessOrEqual, Token::Integer(threshold)] => {
+            Some((ConditionOp::LessOrEqual, *threshold))
+        }
+        [Token::GreaterThan, Token::Integer(threshold)] => {
+            Some((ConditionOp::GreaterThan, *threshold))
+        }
+        [Token::LessThan, Token::Integer(threshold)] => Some((ConditionOp::LessThan, *threshold)),
+        _ => None,
+    };
+
+    condition
+        .map(|(op, threshold)| Expr::Condition { op, threshold })
+        .ok_or_else(|| {
+            LabelError::Parse(format!(
+                "expected a single condition form, found {} tokens",
+                tokens.len()
+            ))
+        })
+}
+
 /// Evaluate an AST node to its flow rate.
 fn eval(expr: &Expr, env: &impl Environment, rng: &mut impl Rng) -> Result<FlowRate, LabelError> {
     match *expr {
@@ -147,7 +222,28 @@ fn eval(expr: &Expr, env: &impl Environment, rng: &mut impl Rng) -> Result<FlowR
             Ok(FlowRate::Fixed(sum))
         }
         Expr::All => Ok(FlowRate::All),
+        Expr::Condition { .. } => Err(LabelError::Parse(
+            "condition expression cannot be evaluated as a flow rate".to_string(),
+        )),
     }
+}
+
+/// Evaluate an AST node to its condition result.
+fn eval_condition(expr: &Expr, value: i64) -> Result<bool, LabelError> {
+    let Expr::Condition { op, threshold } = *expr else {
+        return Err(LabelError::Parse(
+            "flow-rate expression cannot be evaluated as a condition".to_string(),
+        ));
+    };
+
+    Ok(match op {
+        ConditionOp::Equal => value == threshold,
+        ConditionOp::NotEqual => value != threshold,
+        ConditionOp::GreaterOrEqual => value >= threshold,
+        ConditionOp::LessOrEqual => value <= threshold,
+        ConditionOp::GreaterThan => value > threshold,
+        ConditionOp::LessThan => value < threshold,
+    })
 }
 
 fn roll(rng: &mut impl Rng, faces: u32) -> u64 {
@@ -327,5 +423,86 @@ mod tests {
     fn invalid_dice_faces_are_out_of_range() {
         assert!(matches!(eval_label("D"), Err(LabelError::OutOfRange(_))));
         assert!(matches!(eval_label("D0"), Err(LabelError::OutOfRange(_))));
+    }
+
+    #[test]
+    fn condition_operators_compare_origin_value_to_threshold() {
+        for (label, value, expected) in [
+            ("==3", 3, true),
+            ("==3", 4, false),
+            ("=3", 3, true),
+            ("=3", 4, false),
+            ("3", 3, true),
+            ("3", 4, false),
+            ("!=3", 4, true),
+            ("!=3", 3, false),
+            (">=3", 3, true),
+            (">=3", 2, false),
+            ("<=3", 3, true),
+            ("<=3", 4, false),
+            (">3", 4, true),
+            (">3", 3, false),
+            ("<3", 2, true),
+            ("<3", 3, false),
+        ] {
+            assert_eq!(
+                evaluate_condition(label, value),
+                Ok(expected),
+                "condition mismatch for {label:?} against {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn condition_whitespace_is_accepted_around_operator_and_threshold() {
+        assert_eq!(evaluate_condition("  >=  3  ", 4), Ok(true));
+        assert_eq!(evaluate_condition("\t<\n3", 2), Ok(true));
+        assert_eq!(evaluate_condition("  3  ", 3), Ok(true));
+    }
+
+    #[test]
+    fn bare_integer_diverges_by_context() {
+        assert_eq!(eval_label("3"), Ok(FlowRate::Fixed(3)));
+        assert_eq!(evaluate_condition("3", 3), Ok(true));
+        assert_eq!(evaluate_condition("3", 4), Ok(false));
+    }
+
+    #[test]
+    fn flow_rate_rejects_comparison_labels() {
+        for label in ["==3", "!=3", ">=3", "<=3", ">3", "<3", "=3"] {
+            assert!(
+                matches!(eval_label(label), Err(LabelError::Parse(_))),
+                "expected flow-rate Parse error for {label:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_conditions_are_parse_errors() {
+        for label in [
+            "", "   ", ">", ">=", ">==3", "===3", ">=x", "==", "==3x", "3 4", "all", "D6", "2..5",
+            "3-6", "+3", "-3", "20%", "*", "!", "café", "12→",
+        ] {
+            assert!(
+                matches!(evaluate_condition(label, 3), Err(LabelError::Parse(_))),
+                "expected condition Parse error for {label:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn condition_threshold_overflow_is_out_of_range() {
+        assert_eq!(
+            evaluate_condition("9223372036854775807", i64::MAX),
+            Ok(true)
+        );
+        assert!(matches!(
+            evaluate_condition("9223372036854775808", 0),
+            Err(LabelError::OutOfRange(_))
+        ));
+        assert!(matches!(
+            evaluate_condition(">=9223372036854775808", 0),
+            Err(LabelError::OutOfRange(_))
+        ));
     }
 }

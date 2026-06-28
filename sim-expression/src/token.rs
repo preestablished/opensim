@@ -1,20 +1,26 @@
-//! Pure tokenizer over the label string.
+//! Pure tokenizers over context-specific label strings.
 //!
-//! `tokenize` turns a raw label into a flat sequence of `Token`s. It is the
-//! first stage of the tokenizer → AST → evaluator pipeline and, like the
-//! [`ast`](crate::ast), is internal plumbing (`pub(crate)`) rather than part of
-//! the frozen public surface.
+//! The functions in this module turn a raw label into a flat sequence of
+//! `Token`s. They are the first stage of the tokenizer → AST → evaluator
+//! pipeline and, like the [`ast`](crate::ast), are internal plumbing
+//! (`pub(crate)`) rather than part of the frozen public surface.
 //!
-//! # Milestone 1 scope
+//! # Context-specific scope
 //!
-//! The current tokenizer recognizes three flow-rate token kinds: a run of
-//! ASCII digits, dice forms (`D`, `Dx`, `yD`, `yDx`), and the exact lowercase
-//! keyword `all`. Surrounding and separating whitespace is skipped. Any other
-//! character cannot begin a supported token and is rejected with
-//! [`LabelError::Parse`] rather than being half-tokenized: no tokens are
-//! pre-authored for other deferred forms (`%`, `|`, `*`, `+`/`-`, comparisons,
-//! parentheses, `:`). Those forms surface as parse errors here and become real
-//! tokens, one form at a time, in later milestones.
+//! `tokenize` is the flow-rate tokenizer. It recognizes three flow-rate token
+//! kinds: a run of ASCII digits, dice forms (`D`, `Dx`, `yD`, `yDx`), and the
+//! exact lowercase keyword `all`. It still rejects comparison operators because
+//! a flow-rate label is not a condition label.
+//!
+//! `tokenize_condition` is the activator-condition tokenizer. It recognizes
+//! comparison operators and non-negative integer thresholds only. It deliberately
+//! does not recognize flow-rate-only tokens such as dice or `all`.
+//!
+//! Surrounding and separating whitespace is skipped. Any other character cannot
+//! begin a supported token in that tokenizer's context and is rejected with
+//! [`LabelError::Parse`] rather than being half-tokenized. Deferred forms (`%`,
+//! `|`, `*`, `+`/`-`, ranges, parentheses, `:`) surface as parse errors here
+//! and become real tokens, one form at a time, in later milestones.
 //!
 //! Tokenization is a pure function: it reads only its `&str` argument and holds
 //! no I/O or global state. Enforcing the single-rate grammar (an empty label
@@ -31,6 +37,18 @@ use crate::error::LabelError;
 pub(crate) enum Token {
     /// A non-negative integer literal, parsed from a run of ASCII digits.
     Integer(i64),
+    /// Equality condition operator, produced by `==` or its single-`=` alias.
+    Equal,
+    /// Inequality condition operator, produced by `!=`.
+    NotEqual,
+    /// Greater-than-or-equal condition operator, produced by `>=`.
+    GreaterOrEqual,
+    /// Less-than-or-equal condition operator, produced by `<=`.
+    LessOrEqual,
+    /// Greater-than condition operator, produced by `>`.
+    GreaterThan,
+    /// Less-than condition operator, produced by `<`.
+    LessThan,
     /// A dice flow-rate token.
     ///
     /// `count` is the number of dice to roll. `sides == None` represents a bare
@@ -40,7 +58,7 @@ pub(crate) enum Token {
     All,
 }
 
-/// Tokenize a label string into its [`Token`] sequence.
+/// Tokenize a flow-rate label string into its [`Token`] sequence.
 ///
 /// Whitespace (Unicode `White_Space`, not only ASCII) is skipped wherever it
 /// appears. A maximal run of ASCII digits becomes a [`Token::Integer`] unless
@@ -117,6 +135,94 @@ pub(crate) fn tokenize(input: &str) -> Result<Vec<Token>, LabelError> {
         return Err(LabelError::Parse(format!(
             "unexpected character {c:?} at byte {start}"
         )));
+    }
+
+    Ok(tokens)
+}
+
+/// Tokenize an activator condition label into its [`Token`] sequence.
+///
+/// This tokenizer is intentionally separate from [`tokenize`] so flow-rate
+/// labels continue to reject comparison operators. Supported condition lexemes
+/// are `==`, `!=`, `>=`, `<=`, `>`, `<`, `=`, and non-negative integer
+/// thresholds. Whitespace (Unicode `White_Space`, not only ASCII) is skipped
+/// around the operator and threshold. Empty input tokenizes to an empty
+/// sequence; the condition parser reports that as a malformed condition.
+pub(crate) fn tokenize_condition(input: &str) -> Result<Vec<Token>, LabelError> {
+    let mut tokens = Vec::new();
+    let mut chars = input.char_indices().peekable();
+
+    while let Some(&(start, c)) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+
+        if c.is_ascii_digit() {
+            // Consume the maximal run of ASCII digits.
+            let mut end = start + c.len_utf8();
+            chars.next();
+            while let Some(&(i, d)) = chars.peek() {
+                if d.is_ascii_digit() {
+                    end = i + d.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let lexeme = &input[start..end];
+            let value = lexeme.parse::<i64>().map_err(|_| {
+                LabelError::OutOfRange(format!(
+                    "integer literal '{lexeme}' does not fit in the supported range"
+                ))
+            })?;
+            tokens.push(Token::Integer(value));
+            continue;
+        }
+
+        match c {
+            '=' => {
+                chars.next();
+                if chars.peek().is_some_and(|&(_, d)| d == '=') {
+                    chars.next();
+                }
+                tokens.push(Token::Equal);
+            }
+            '!' => {
+                chars.next();
+                if chars.peek().is_some_and(|&(_, d)| d == '=') {
+                    chars.next();
+                    tokens.push(Token::NotEqual);
+                } else {
+                    return Err(LabelError::Parse(format!(
+                        "expected '=' after '!' at byte {start}"
+                    )));
+                }
+            }
+            '>' => {
+                chars.next();
+                if chars.peek().is_some_and(|&(_, d)| d == '=') {
+                    chars.next();
+                    tokens.push(Token::GreaterOrEqual);
+                } else {
+                    tokens.push(Token::GreaterThan);
+                }
+            }
+            '<' => {
+                chars.next();
+                if chars.peek().is_some_and(|&(_, d)| d == '=') {
+                    chars.next();
+                    tokens.push(Token::LessOrEqual);
+                } else {
+                    tokens.push(Token::LessThan);
+                }
+            }
+            _ => {
+                return Err(LabelError::Parse(format!(
+                    "unexpected character {c:?} at byte {start}"
+                )));
+            }
+        }
     }
 
     Ok(tokens)
@@ -316,5 +422,67 @@ mod tests {
         // Multi-byte UTF-8 must not cause a byte-index panic; it is a Parse error.
         assert!(matches!(tokenize("café"), Err(LabelError::Parse(_))));
         assert!(matches!(tokenize("→"), Err(LabelError::Parse(_))));
+    }
+
+    #[test]
+    fn tokenizes_condition_operator_forms() {
+        assert_eq!(
+            tokenize_condition("==3"),
+            Ok(vec![Token::Equal, Token::Integer(3)])
+        );
+        assert_eq!(
+            tokenize_condition("=3"),
+            Ok(vec![Token::Equal, Token::Integer(3)])
+        );
+        assert_eq!(
+            tokenize_condition("!=3"),
+            Ok(vec![Token::NotEqual, Token::Integer(3)])
+        );
+        assert_eq!(
+            tokenize_condition(">=3"),
+            Ok(vec![Token::GreaterOrEqual, Token::Integer(3)])
+        );
+        assert_eq!(
+            tokenize_condition("<=3"),
+            Ok(vec![Token::LessOrEqual, Token::Integer(3)])
+        );
+        assert_eq!(
+            tokenize_condition(">3"),
+            Ok(vec![Token::GreaterThan, Token::Integer(3)])
+        );
+        assert_eq!(
+            tokenize_condition("<3"),
+            Ok(vec![Token::LessThan, Token::Integer(3)])
+        );
+        assert_eq!(tokenize_condition("3"), Ok(vec![Token::Integer(3)]));
+    }
+
+    #[test]
+    fn condition_tokenizer_skips_whitespace_around_operator_and_threshold() {
+        assert_eq!(
+            tokenize_condition(" \t>= \n 3  "),
+            Ok(vec![Token::GreaterOrEqual, Token::Integer(3)])
+        );
+        assert_eq!(tokenize_condition("  3  "), Ok(vec![Token::Integer(3)]));
+    }
+
+    #[test]
+    fn condition_tokenizer_rejects_deferred_and_flow_rate_forms() {
+        for bad in [
+            "D6", "all", "+3", "-3", "20%", "2..5", "3-6", "*", "!", "café", "→",
+        ] {
+            assert!(
+                matches!(tokenize_condition(bad), Err(LabelError::Parse(_))),
+                "expected Parse error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn condition_tokenizer_overflow_is_out_of_range() {
+        assert!(matches!(
+            tokenize_condition("9223372036854775808"),
+            Err(LabelError::OutOfRange(_))
+        ));
     }
 }
