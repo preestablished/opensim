@@ -4,7 +4,8 @@ This note freezes the current `sim-expression` seams before adding modifier
 labels. It is based on the current in-repo docs and code:
 
 - No `docs/specs/` or `docs/adr/` directory is present in this checkout.
-- `docs/handoff/all-flow-rate.md` is the only current handoff document.
+- Before this note, `docs/handoff/all-flow-rate.md` was the only current
+  handoff document in this checkout.
 - The relevant implementation and tests are `src/token.rs`, `src/ast.rs`,
   `src/eval.rs`, `src/lib.rs`, `src/error.rs`, `tests/flow_rate.rs`, and
   `tests/condition.rs`.
@@ -29,10 +30,16 @@ change their existing accepted/rejected forms. A new modifier API should be
 additive, with its own public entry point and result type, instead of widening
 `evaluate_flow_rate` or `evaluate_condition` to carry modifier semantics.
 
-The public root re-exports are the downstream surface: `evaluate_flow_rate`,
-`evaluate_condition`, `FlowRate`, `Environment`, `Rng`, and `LabelError`.
-`Token`, `Expr`, parser helpers, and evaluator helpers are internal seams and
-can grow additively.
+The supported downstream surface includes the root re-exports
+`evaluate_flow_rate`, `evaluate_condition`, `FlowRate`, `Environment`, `Rng`,
+and `LabelError`, plus their existing public module paths:
+`sim_expression::eval::{evaluate_flow_rate, evaluate_condition, FlowRate}`,
+`sim_expression::env::Environment`, `sim_expression::rng::Rng`, and
+`sim_expression::error::LabelError`. Later work must not rename or hide those
+paths without a coordinated breaking-change plan.
+
+`Token`, `Expr`, parser helpers, and evaluator helpers are not importable
+outside the crate (`pub(crate)` or private) and can grow additively.
 
 ## Current pipeline seams
 
@@ -57,12 +64,19 @@ not be introduced.
 
 ## Whitespace and leading zeros
 
-Whitespace behavior is part of the existing contract:
+Whitespace and empty-label behavior are part of the existing contract:
 
+- `evaluate_flow_rate("")` and whitespace-only flow-rate labels return
+  `Ok(FlowRate::Fixed(1))`, without reading `Environment` or drawing from `Rng`.
+- `evaluate_condition("")` and whitespace-only condition labels return
+  `LabelError::Parse`.
 - Tokenizers skip Unicode `White_Space`, not only ASCII whitespace.
 - Surrounding whitespace is accepted for flow-rate and condition labels.
 - Interior whitespace separates tokens; if it creates multiple flow-rate values
   or malformed condition shapes, the public API returns `LabelError::Parse`.
+
+The new modifier API should define its own empty-label behavior explicitly.
+Shared helpers must not change either old-context behavior.
 
 Leading zeros are accepted and normalize through numeric parsing:
 
@@ -83,7 +97,7 @@ The current error model is intentionally variant-based:
 - `LabelError::OutOfRange` covers numeric magnitude overflow, dice magnitude
   overflow, zero-sided dice, and bare dice without a configured default die.
 - `LabelError::UnsupportedForm` exists but is not produced by current flow-rate
-  evaluation.
+  or condition evaluation.
 
 Later modifier changes must preserve the existing `Parse` versus `OutOfRange`
 boundary for `evaluate_flow_rate` and `evaluate_condition`. A syntactically valid
@@ -93,6 +107,10 @@ old-context parse error unless the old API explicitly recognizes that form.
 
 Error message text is not stable. Tests and downstream code should match error
 variants, not strings.
+
+For the new modifier API, decide explicitly whether recognized-but-deferred
+modifier shapes should be `Parse` or `UnsupportedForm`, and pin that decision
+with variant-level tests.
 
 ## Modifier-like forms that old APIs reject today
 
@@ -120,13 +138,23 @@ visible to the flow-rate or condition parsers.
 
 - Add the modifier public surface additively, likely as
   `evaluate_modifier(label: &str) -> Result<Modifier, LabelError>` plus a
-  `Modifier` value type, then re-export it from `src/lib.rs`.
+  dedicated `Modifier` value type, then re-export it from `src/lib.rs`. Do not
+  reuse `FlowRate` or a raw `i64` as the modifier representation unless the
+  modifier grammar is explicitly limited to integer-only forms; fractional,
+  percentage, decimal, and suffix-bearing forms need a representation chosen for
+  modifier semantics.
 - Keep deterministic evaluation explicit. Current fixed-rate, `all`, and
   condition forms do not read `Environment` or `Rng`; dice is the only current
   RNG-consuming form. If modifiers do not need injected state or randomness, keep
   their API free of those arguments.
 - Preserve `#[non_exhaustive]` growth discipline on public enums so downstream
   matches stay future-compatible.
+- Treat `Environment` and `Rng` trait shapes as frozen public API too. Modifier
+  support should not add required methods or new supertrait bounds to either
+  trait. If a later milestone must grow one of these traits, prefer defaulted
+  methods, and keep any generic helper method behind `where Self: Sized` so
+  existing implementors and possible `dyn Environment` / `dyn Rng` use remain
+  viable.
 - Keep `sim-expression` responsible for classifying/evaluating labels only.
   Engine-side application of a modifier to state remains downstream behavior.
 - Run `cargo fmt --check`, `cargo test`, and preferably the full documented
