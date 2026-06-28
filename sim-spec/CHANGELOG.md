@@ -30,6 +30,30 @@ backward-compatible for existing diagrams, and note the bump in the entry.
 
 ---
 
+## [End Condition increment] — 2026-06-27
+
+### Additive end-condition/state activator extension (`version: 1`)
+
+- **Schema:** added `type: "endCondition"` nodes with optional `label`, no
+  resources/activation/capacity, and `showInChart` restricted to omitted/`false`.
+  Existing version-1 diagrams keep their meaning, so the schema still uses
+  `version: 1`.
+- **Connections/labels:** added `kind: "state"` connections, restricted by
+  `validate` to pool-to-endCondition activators. Added `conditionLabel`
+  comparison syntax `==`, `!=`, `>=`, `<=`, `>`, `<`, `=`, and bare equality
+  over non-negative integer thresholds.
+- **Behavior/output:** quick runs now evaluate endCondition activators after
+  each step is committed and recorded. A satisfying activator terminates the run,
+  includes the terminating step in `series`, and emits optional
+  `endConditionId`; absence means the step limit was reached. Same-step ties
+  report the lexicographically smallest endCondition node id.
+- **Fixture/conformance:** quick fixtures with end conditions may have
+  variable-length series (`1..=N+1`) and can set `expect.endConditionId`.
+  `conform` diffs adapter `endConditionId` against the fixture expectation.
+- **Deferrals:** no `endedBy` wire field, no condition ranges or expression
+  grammar, no batch/multiple end-condition aggregation, and no activators that
+  gate ordinary node firing.
+
 ## [Converter increment] — 2026-06-27
 
 ### Additive converter node extension (`version: 1`)

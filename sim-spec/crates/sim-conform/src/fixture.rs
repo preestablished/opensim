@@ -61,6 +61,12 @@ pub struct Expect {
     pub series: Option<BTreeMap<String, Vec<Value>>>,
     #[serde(default)]
     pub batch: Option<Batch>,
+    #[serde(
+        rename = "endConditionId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub end_condition_id: Option<String>,
 }
 
 /// Expected multiple-run matrix and per-step statistics.
@@ -106,6 +112,8 @@ pub enum Node {
     Pool(PoolNode),
     Drain(DrainNode),
     Converter(ConverterNode),
+    #[serde(rename = "endCondition")]
+    EndCondition(EndConditionNode),
 }
 
 #[derive(Debug, Deserialize)]
@@ -153,6 +161,15 @@ pub struct ConverterNode {
     pub show_in_chart: bool,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct EndConditionNode {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(rename = "showInChart", default)]
+    pub show_in_chart: bool,
+}
+
 /// A resource connection. M1 endpoint constraints (enforced by `validate`):
 /// source-to-pool and pull connections (pool-to-drain or pool-to-pool), with
 /// endpoint-sensitive label rules.
@@ -175,6 +192,7 @@ impl Node {
             Node::Pool(p) => &p.id,
             Node::Drain(d) => &d.id,
             Node::Converter(c) => &c.id,
+            Node::EndCondition(e) => &e.id,
         }
     }
 
@@ -182,7 +200,7 @@ impl Node {
     /// charted in M1 (sources, drains, and converters carry no value series).
     pub fn show_in_chart(&self) -> bool {
         match self {
-            Node::Source(_) | Node::Drain(_) | Node::Converter(_) => false,
+            Node::Source(_) | Node::Drain(_) | Node::Converter(_) | Node::EndCondition(_) => false,
             Node::Pool(p) => p.show_in_chart,
         }
     }
@@ -191,7 +209,7 @@ impl Node {
     /// or `None` for non-holding nodes.
     pub fn initial_count(&self) -> Option<i64> {
         match self {
-            Node::Source(_) | Node::Drain(_) | Node::Converter(_) => None,
+            Node::Source(_) | Node::Drain(_) | Node::Converter(_) | Node::EndCondition(_) => None,
             // Saturating fold never panics on overflow. (The schema admits only
             // the single non-negative `default` key, so multi-key overflow is
             // unreachable for schema-valid input; this is defense in depth.)

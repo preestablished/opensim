@@ -3,9 +3,11 @@
 //! The frozen contract (`docs/contract-m1.md` §5): an adapter receives, on
 //! stdin, exactly the fixture's `diagram` and `run` blocks —
 //! `{ "diagram": <diagram>, "run": { "mode", "seed", "steps" } }` — and never
-//! `expect`; it emits, on stdout, `{ "series": { "<nodeId>": number[] } }` keyed
-//! by exactly the diagram's `showInChart` nodes, each array carrying the `N + 1`
-//! step-0-baseline entries.
+//! `expect`; it emits, on stdout,
+//! `{ "series": { "<nodeId>": number[] }, "endConditionId"?: string }` keyed by
+//! exactly the diagram's `showInChart` nodes. Unterminated runs carry the `N + 1`
+//! step-0-baseline entries; end-conditioned runs may stop early after recording
+//! the terminating step.
 //!
 //! Both transports — an external subprocess (so an engine in any language can be
 //! tested) and an in-process Rust adapter — share **one** serde-defined
@@ -33,7 +35,8 @@ pub struct AdapterInput {
 }
 
 /// What an adapter returns: the per-step value series, keyed by exactly the
-/// diagram's `showInChart` nodes. Each array has `run.steps + 1` entries.
+/// diagram's `showInChart` nodes, and the optional endCondition id that
+/// terminated a quick run.
 ///
 /// Note for `conform` (sim-spec-kkq): the exact, key-set-strict diff bridges
 /// this `i64` output against fixture values stored as `serde_json::Value`.
@@ -47,6 +50,8 @@ pub struct AdapterInput {
 #[serde(deny_unknown_fields)]
 pub struct AdapterOutput {
     pub series: BTreeMap<String, Vec<i64>>,
+    #[serde(rename = "endConditionId", skip_serializing_if = "Option::is_none")]
+    pub end_condition_id: Option<String>,
 }
 
 /// An engine adapter: maps an [`AdapterInput`] to an [`AdapterOutput`].
@@ -192,6 +197,7 @@ mod tests {
     fn adapter_output_round_trips() {
         let out = AdapterOutput {
             series: BTreeMap::from([("pool".to_string(), vec![0, 1, 2, 3, 4, 5])]),
+            end_condition_id: None,
         };
         let json = serde_json::to_string(&out).unwrap();
         let back: AdapterOutput = serde_json::from_str(&json).unwrap();
@@ -216,6 +222,7 @@ mod tests {
     fn in_process_trait_via_dyn() {
         let expected = AdapterOutput {
             series: BTreeMap::from([("pool".to_string(), vec![0, 1, 2, 3, 4, 5])]),
+            end_condition_id: None,
         };
         let adapter: Box<dyn Adapter> = Box::new(ConstantAdapter(expected.clone()));
         let got = adapter.run(&sample_input()).unwrap();

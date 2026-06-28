@@ -105,12 +105,26 @@ fn evaluate(text: &str, adapter: &dyn Adapter) -> Result<Vec<String>, String> {
             let expect_series: BTreeMap<String, Vec<Value>> =
                 serde_json::from_value(expect_series_value)
                     .map_err(|e| format!("invalid 'expect.series': {e}"))?;
+            let expect_end_condition_id = value
+                .get("expect")
+                .and_then(|e| e.get("endConditionId"))
+                .map(|v| {
+                    v.as_str().map(str::to_string).ok_or_else(|| {
+                        "invalid 'expect.endConditionId': expected string".to_string()
+                    })
+                })
+                .transpose()?;
 
             // The adapter receives diagram+run verbatim and never `expect`.
             let input = AdapterInput { diagram, run };
             let output = adapter.run(&input).map_err(|e| e.to_string())?;
 
-            Ok(diff_series(&output.series, &expect_series))
+            let mut diffs = diff_series(&output.series, &expect_series);
+            diffs.extend(diff_end_condition_id(
+                output.end_condition_id.as_deref(),
+                expect_end_condition_id.as_deref(),
+            ));
+            Ok(diffs)
         }
         "multiple" => {
             let expect_batch_value = value
@@ -298,6 +312,20 @@ fn diff_series(
     }
 
     out
+}
+
+fn diff_end_condition_id(actual: Option<&str>, expect: Option<&str>) -> Vec<String> {
+    match (actual, expect) {
+        (None, None) => Vec::new(),
+        (Some(a), Some(e)) if a == e => Vec::new(),
+        (Some(a), Some(e)) => vec![format!("endConditionId: adapter '{a}' != expected '{e}'")],
+        (Some(a), None) => vec![format!(
+            "endConditionId: adapter reported '{a}' but fixture expected no end condition"
+        )],
+        (None, Some(e)) => vec![format!(
+            "endConditionId: adapter reported no end condition but fixture expected '{e}'"
+        )],
+    }
 }
 
 fn diff_batch(actual: &ActualBatch, expect: &Batch) -> Vec<String> {
@@ -517,6 +545,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.clone()))
                 .collect(),
+            end_condition_id: None,
         })
     }
 

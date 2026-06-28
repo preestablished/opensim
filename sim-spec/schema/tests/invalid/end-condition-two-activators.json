@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "a", "type": "pool", "resources": { "default": 0 } },
+    { "id": "b", "type": "pool", "resources": { "default": 0 } },
+    { "id": "ec", "type": "endCondition" }
+  ],
+  "connections": [
+    { "id": "actA", "kind": "state", "originId": "a", "targetId": "ec", "label": ">=1" },
+    { "id": "actB", "kind": "state", "originId": "b", "targetId": "ec", "label": ">=1" }
+  ]
+}

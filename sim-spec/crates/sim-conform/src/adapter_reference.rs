@@ -61,7 +61,7 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
             Node::Converter(_) => {
                 converter_buffer.insert(node.id(), 0);
             }
-            Node::Source(_) | Node::Drain(_) => {}
+            Node::Source(_) | Node::Drain(_) | Node::EndCondition(_) => {}
         }
     }
 
@@ -74,14 +74,20 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
         }
     }
 
-    let mut ordered_connections: Vec<_> = diagram.connections.iter().collect();
+    let mut ordered_connections: Vec<_> = diagram
+        .connections
+        .iter()
+        .filter(|c| c.kind == "resource")
+        .collect();
     ordered_connections.sort_by(|a, b| {
         a.origin_id
             .as_bytes()
             .cmp(b.origin_id.as_bytes())
             .then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
     });
+    let end_conditions = collect_end_conditions(diagram)?;
     let mut rng = SplitMix64::new(seed);
+    let mut end_condition_id = None;
 
     for _step in 0..steps {
         let snapshot = value.clone();
@@ -203,9 +209,58 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
         for (id, arr) in series.iter_mut() {
             arr.push(*value.get(id.as_str()).unwrap_or(&0));
         }
+
+        let mut fired = Vec::new();
+        for end_condition in &end_conditions {
+            let current = value
+                .get(end_condition.origin_pool.as_str())
+                .copied()
+                .unwrap_or(0);
+            if end_condition.condition.evaluate(current) {
+                fired.push(end_condition.node_id.as_str());
+            }
+        }
+        if let Some(id) = fired.into_iter().min() {
+            end_condition_id = Some(id.to_string());
+            break;
+        }
     }
 
-    Ok(AdapterOutput { series })
+    Ok(AdapterOutput {
+        series,
+        end_condition_id,
+    })
+}
+
+#[derive(Clone)]
+struct EndConditionActivator {
+    node_id: String,
+    origin_pool: String,
+    condition: Condition,
+}
+
+fn collect_end_conditions(diagram: &Diagram) -> Result<Vec<EndConditionActivator>, AdapterError> {
+    let mut activators = Vec::new();
+    for node in &diagram.nodes {
+        let Node::EndCondition(_) = node else {
+            continue;
+        };
+        let Some(conn) = diagram
+            .connections
+            .iter()
+            .find(|c| c.kind == "state" && c.target_id == node.id())
+        else {
+            continue;
+        };
+        let condition = parse_condition(&conn.label)?;
+        activators.push(EndConditionActivator {
+            node_id: node.id().to_string(),
+            origin_pool: conn.origin_id.clone(),
+            condition,
+        });
+    }
+    activators.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    Ok(activators)
 }
 
 #[derive(Clone, Copy)]
@@ -270,7 +325,7 @@ fn accepted_by_target(
 fn is_automatic_source(node: &Node) -> bool {
     match node {
         Node::Source(s) => matches!(s.activation_mode.as_deref(), None | Some("automatic")),
-        Node::Pool(_) | Node::Drain(_) | Node::Converter(_) => false,
+        Node::Pool(_) | Node::Drain(_) | Node::Converter(_) | Node::EndCondition(_) => false,
     }
 }
 
@@ -286,8 +341,69 @@ enum PullRate {
 fn is_automatic_drain(node: &Node) -> bool {
     match node {
         Node::Drain(d) => matches!(d.activation_mode.as_deref(), None | Some("automatic")),
-        Node::Source(_) | Node::Pool(_) | Node::Converter(_) => false,
+        Node::Source(_) | Node::Pool(_) | Node::Converter(_) | Node::EndCondition(_) => false,
     }
+}
+
+#[derive(Clone, Copy)]
+struct Condition {
+    op: ConditionOp,
+    threshold: i64,
+}
+
+#[derive(Clone, Copy)]
+enum ConditionOp {
+    Eq,
+    Ne,
+    Ge,
+    Le,
+    Gt,
+    Lt,
+}
+
+impl Condition {
+    fn evaluate(self, value: i64) -> bool {
+        match self.op {
+            ConditionOp::Eq => value == self.threshold,
+            ConditionOp::Ne => value != self.threshold,
+            ConditionOp::Ge => value >= self.threshold,
+            ConditionOp::Le => value <= self.threshold,
+            ConditionOp::Gt => value > self.threshold,
+            ConditionOp::Lt => value < self.threshold,
+        }
+    }
+}
+
+fn parse_condition(label: &str) -> Result<Condition, AdapterError> {
+    let (op, rest) = if let Some(rest) = label.strip_prefix("==") {
+        (ConditionOp::Eq, rest)
+    } else if let Some(rest) = label.strip_prefix("!=") {
+        (ConditionOp::Ne, rest)
+    } else if let Some(rest) = label.strip_prefix(">=") {
+        (ConditionOp::Ge, rest)
+    } else if let Some(rest) = label.strip_prefix("<=") {
+        (ConditionOp::Le, rest)
+    } else if let Some(rest) = label.strip_prefix(">") {
+        (ConditionOp::Gt, rest)
+    } else if let Some(rest) = label.strip_prefix("<") {
+        (ConditionOp::Lt, rest)
+    } else if let Some(rest) = label.strip_prefix("=") {
+        (ConditionOp::Eq, rest)
+    } else {
+        (ConditionOp::Eq, label)
+    };
+
+    if !is_canonical_integer_label(rest) {
+        return Err(AdapterError::Protocol(format!(
+            "reference adapter: invalid condition label '{label}'"
+        )));
+    }
+    let threshold = rest.parse::<i64>().map_err(|e| {
+        AdapterError::Protocol(format!(
+            "reference adapter: invalid condition label '{label}': {e}"
+        ))
+    })?;
+    Ok(Condition { op, threshold })
 }
 
 /// Parse a source flow-rate label into its non-negative integer rate. The

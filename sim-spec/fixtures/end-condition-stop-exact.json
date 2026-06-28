@@ -1,0 +1,23 @@
+{
+  "name": "end condition stop exact",
+  "description": "A single end condition stops the run immediately after the step where its equality condition becomes true.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "src", "type": "source", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "ecStop", "type": "endCondition", "label": "Stop at six" }
+    ],
+    "connections": [
+      { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "3" },
+      { "id": "act", "kind": "state", "originId": "pool", "targetId": "ecStop", "label": "6" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 5 },
+  "expect": {
+    "series": {
+      "pool": [0, 3, 6]
+    },
+    "endConditionId": "ecStop"
+  }
+}

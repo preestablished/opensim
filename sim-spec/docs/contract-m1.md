@@ -22,11 +22,15 @@ connections whose flow-rate label is either a non-negative integer string or the
 literal string `"all"`. The capacity/overflow extension adds pool-to-pool pull
 connections and optional pool capacity with block/drain overflow. The Converter
 extension adds a single-input/single-output `converter` that pulls from one pool,
-carries an internal buffer, and produces to one pool in the same step. Anything
+carries an internal buffer, and produces to one pool in the same step. The End
+Condition extension adds pool-to-endCondition state activators that can terminate
+a quick run after the first satisfying committed step. Anything
 beyond that slice (other node types, label forms other than integers/`"all"`/
-dice, colors beyond the implicit default, state connections, `flowMode`,
-multi-input/output converters, converter charting, or `"all"` on converter
-connections) is **out of scope** and must not be pre-authored.
+dice/comparison activators, colors beyond the implicit default, state
+connections other than pool-to-endCondition activators, `flowMode`,
+multi-input/output converters, converter charting, `"all"` on converter
+connections, or batch end-condition aggregation) is **out of scope** and must not
+be pre-authored.
 
 ---
 
@@ -38,14 +42,16 @@ The convention is normative and matches `02-simulation-engine.md` (§"Step index
   diagram's starting sample — each charted node's initial value — as the baseline.
 - **Step 1 is the first executed step.** It is the first step in which automatic
   nodes fire.
-- A run of `run.steps = N` executes steps `1..N`. Because step 0 is recorded as
-  the baseline in addition to the `N` executed steps, **each recorded series has
-  `N + 1` entries, indexed `0..N`.**
+- A run of `run.steps = N` executes steps `1..N` unless an end condition halts
+  the run earlier. Because step 0 is recorded as the baseline in addition to the
+  `N` executed steps, **each recorded series has `N + 1` entries, indexed
+  `0..N`, for an unterminated run.**
 - `series[i]` is the charted node's value **after** step `i` has been committed
   (`series[0]` is the pre-execution baseline).
 
-This `N + 1` length is a hard rule: a series of any other length is a fixture or
-adapter error.
+For a run terminated by an end condition at step `k <= N`, every series has
+`k + 1` entries, indices `0..k`. The terminating step is recorded before the
+run halts.
 
 ---
 
@@ -115,11 +121,31 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    minus outbound staged from that pool this step. Commit code must defensively
    clamp at zero rather than allowing a negative pool value; with the snapshot
    rules above, conforming M1 diagrams should not need that clamp.
+8. Record the committed value for every charted node. Then evaluate every
+   `endCondition` activator against its origin pool's committed value. If any
+   activator is true, the run halts immediately after recording step `t`.
+   Multiple same-step fires are resolved by reporting the lexicographically
+   smallest endCondition node id.
 
 A pool's **value at any step** is defined as the **sum of its per-color
 `resources` counts**. In M1 the only color is the implicit `"default"`, so a
 pool's value equals `resources["default"]`. A drain has no chartable value series
 in M1.
+
+### Worked instance — win/lose race end condition
+
+Pool A receives `2` per step and Pool B receives `1` per step. End condition
+`ecA` watches `poolA >= 5`; `ecB` watches `poolB >= 5`; `run.steps = 10`.
+
+| step | poolA | poolB | end-condition check |
+|-----:|------:|------:|---------------------|
+| 0 | 0 | 0 | baseline, no check |
+| 1 | 2 | 1 | neither true |
+| 2 | 4 | 2 | neither true |
+| 3 | 6 | 3 | `ecA` true, halt after recording |
+
+`poolA` series = **`[0, 2, 4, 6]`**; `poolB` series =
+**`[0, 1, 2, 3]`**; adapter output includes **`"endConditionId": "ecA"`**.
 
 **Determinism.** M1 includes dice labels, so `run.seed` is behaviorally
 significant. A conforming adapter must produce byte-identical dice streams from
@@ -286,20 +312,21 @@ shape. Node and connection objects are held in two arrays under the fixed keys
 |-------|:--------:|------------------|---------|
 | `version` | yes | integer (`1` for M1) | Schema/data version; pinned for migrations (`10`). |
 | `nodes` | yes | array of **Node** objects | All nodes (see Node / Pool tables). |
-| `connections` | yes | array of **Resource connection** objects | All connections. |
+| `connections` | yes | array of **Resource connection** or **State connection** objects | All connections. |
 | `id` | no | string | Diagram id; ignored by the M1 step semantic if present. |
 | `name` | no | string | Human diagram name; ignored by the step semantic. |
 | `defaultDie` | no | integer, minimum `1` | Diagram-level default faces used by bare dice labels such as `"D"` and `"2D"`. Required by `validate` when a dice label omits explicit faces. |
 
 **Version decision for additive node/connection additions.** Drain nodes,
 pool-to-drain resource connections, the `"all"` flow-rate label, capacity
-fields, pool-to-pool pulls, dice labels, Multiple Run fixtures, and converter
-nodes are additive to the original source-to-pool contract: existing version-1
-diagrams continue to validate and keep the same meaning. Schema, fixture, and
-adapter work therefore updates the version-1 contract rather than introducing
-parallel version-2 artifacts, and the schema continues to use `const: 1`. A
-future change must bump the version only when an existing valid diagram would be
-reinterpreted, rejected, or require migration.
+fields, pool-to-pool pulls, dice labels, Multiple Run fixtures, converter nodes,
+endCondition nodes, and state activators are additive to the original
+source-to-pool contract: existing version-1 diagrams continue to validate and
+keep the same meaning. Schema, fixture, and adapter work therefore updates the
+version-1 contract rather than introducing parallel version-2 artifacts, and the
+schema continues to use `const: 1`. A future change must bump the version only
+when an existing valid diagram would be reinterpreted, rejected, or require
+migration.
 
 M1 does not define the other fields from `10`
 (`settings`/`position`/`flowMode` and any editor-only fields); the
@@ -315,10 +342,10 @@ canonical structure rather than each inventing one.
 | Field | Required | M1 type / values | Meaning |
 |-------|:--------:|------------------|---------|
 | `id` | yes | string | Unique node id, referenced by connections. |
-| `type` | yes | `"pool"` \| `"source"` \| `"drain"` \| `"converter"` | The only four node types in M1. |
+| `type` | yes | `"pool"` \| `"source"` \| `"drain"` \| `"converter"` \| `"endCondition"` | The only five node types in M1. |
 | `label` | no | string | Display name (human-facing; not the flow-rate label). |
 | `activationMode` | source/drain/converter: yes; pool: no | `"automatic"` | How a node is marked automatic. M1 needs only `"automatic"`. Meaningful only on `source`, `drain`, and `converter`; a `pool` omits it. |
-| `showInChart` | no | boolean | Chart-recording flag (from `08`). **Schema-owned field.** When omitted it defaults to `false` (not charted). `true` is permitted **only on `pool` nodes** in M1 — a `source`, `drain`, or `converter` carries no value series, so `showInChart: true` on those nodes is rejected. |
+| `showInChart` | no | boolean | Chart-recording flag (from `08`). **Schema-owned field.** When omitted it defaults to `false` (not charted). `true` is permitted **only on `pool` nodes** in M1 — a `source`, `drain`, `converter`, or `endCondition` carries no value series, so `showInChart: true` on those nodes is rejected. |
 
 ### Pool (additional field)
 
@@ -345,6 +372,15 @@ not charted. `showInChart` may be omitted or explicitly `false`, but
 `converter → pool` resource connection. Multiple inputs/outputs, converter
 charting, source/drain endpoints on converters, converter-to-converter
 connections, and `"all"` on either converter connection are out of scope.
+
+### End Condition (additional constraints)
+
+An `endCondition` has no `resources`, `capacity`, or `activationMode` fields and
+is not charted. It accepts exactly one inbound `state` connection from a pool;
+that connection's label is the activator condition. An endCondition has no
+resource endpoints and no outbound connections. The engine checks all
+endConditions after each committed and recorded step; the first satisfying step
+halts the quick run and reports the firing node id in `endConditionId`.
 
 > **Note on the default color id.** `10-data-model-and-persistence.md` illustrates
 > a multi-color palette whose example default color has id `"black"`. M1 does not
@@ -391,6 +427,22 @@ inbound resource connection, each converter must have exactly one inbound
 pool-to-converter connection and exactly one outbound converter-to-pool
 connection, and initial resources must not exceed declared capacity.
 
+### State connection (M1 subset)
+
+| Field | Required | M1 type / values | Meaning |
+|-------|:--------:|------------------|---------|
+| `id` | yes | string | Unique connection id. |
+| `kind` | yes | `"state"` | State connections move no resources. |
+| `originId` | yes | string | Must reference a **`pool`** in this increment. |
+| `targetId` | yes | string | Must reference an **`endCondition`** node. |
+| `label` | yes | condition string | Activator condition over the origin pool's committed value. |
+
+The only valid M1 state endpoint pair is **pool-to-endCondition**. The
+copy-pasteable condition label pattern is
+`^(==|!=|>=|<=|>|<|=)?(0|[1-9][0-9]*)$`. A bare number and `=N` both mean
+`==N`. Thresholds are non-negative integers with no leading zeros. State
+connections do not gate ordinary node firing in this increment.
+
 ### M1 topology cardinality
 
 M1 accepts the following topology family:
@@ -399,14 +451,18 @@ M1 accepts the following topology family:
 - one or more `pool` nodes;
 - zero or more `drain` nodes;
 - zero or more `converter` nodes;
+- zero or more `endCondition` nodes;
 - every `resource` connection is source-to-pool, pool-to-drain, pool-to-pool,
   pool-to-converter, or converter-to-pool;
+- every `state` connection is pool-to-endCondition;
 - every `source` has at least one outbound source-to-pool connection and no
   inbound resource connections;
 - every `drain` has at least one inbound pool-to-drain connection and no outbound
   resource connections;
 - every `converter` has exactly one inbound pool-to-converter connection and
   exactly one outbound converter-to-pool connection;
+- every `endCondition` has exactly one inbound state activator and no other
+  connections;
 - every `pool` may have any number of inbound source-to-pool or pool-to-pool
   or converter-to-pool connections unless it declares capacity;
 - every pool with `capacity` may have at most one inbound resource connection;
@@ -715,29 +771,39 @@ Exactly a diagram and a **quick** run block:
 
 ### Output — adapter stdout
 
-The same shape as a quick fixture's `expect.series`:
+An object containing quick series and, only when termination occurs, the firing
+end-condition id:
 
 ```json
 {
-  "series": { "<nodeId>": [0, 1, 2, 3, 4, 5] }
+  "series": { "<nodeId>": [0, 1, 2, 3, 4, 5] },
+  "endConditionId": "ecA"
 }
 ```
 
 - `series` is keyed by **exactly** the diagram's `showInChart` nodes — no more,
   no less. For tap & bucket and bathtub fixtures, only pools can appear in
-  `series`; a `source` or `drain` has no series.
-- Each array carries the **`N + 1`** step-0-baseline entries (indices
-  `0..run.steps`), per §1.
+  `series`; a `source`, `drain`, `converter`, or `endCondition` has no series.
+- For an unterminated run, each array carries the **`N + 1`**
+  step-0-baseline entries (indices `0..run.steps`), per §1.
+- For a run terminated by an end condition at step `k <= N`, each array carries
+  **`k + 1`** entries, indices `0..k`; the terminating step is included.
+- `endConditionId` is optional and present iff a quick run terminated via an
+  endCondition. Absence means the run reached the step limit. This increment
+  deliberately does not add an `endedBy` field.
 
 ### Diff rule (`conform`)
 
 For quick fixtures, `conform` compares the adapter's `series` against the
-fixture's `expect.series`:
+fixture's `expect.series` and compares adapter `endConditionId` against
+`expect.endConditionId`:
 
 - **Key-set-strict:** the adapter's series key-set must **equal** `expect.series`'s
   key-set. Any extra or missing `nodeId` is a conformance failure.
 - **Exact values:** every array must match element-for-element, same length, no
   numeric tolerance.
+- **End condition id:** both absent is success; a missing, extra, or different
+  `endConditionId` is a conformance failure.
 
 For multiple fixtures, `conform` derives per-iteration seeds, calls this quick
 adapter boundary once per iteration, collects the returned `series` into
@@ -767,11 +833,12 @@ fixtures.
 ## Scope guard
 
 If any proposed M1 work would introduce another node type beyond `source`,
-`pool`, and `drain`; another flow-rate label form beyond non-negative integer
-strings, `"all"`, and dice; multi-inbound capacity contention; additional colors;
-state connections; non-dice random behavior; or a batch variant of the frozen §5
-adapter boundary, it does **not** belong to M1 — drop it. The surface grows one
-small behavior slice at a time, in lockstep with the engine that implements it,
-so the conformance suite stays green and meaningful. Changes to anything pinned
-in this document require a deliberate edit plus a schema/behavior changelog
-entry.
+`pool`, `drain`, `converter`, and `endCondition`; another flow-rate label form
+beyond non-negative integer strings, `"all"`, and dice; state labels beyond
+simple comparisons; multi-inbound capacity contention; additional colors; state
+connections beyond pool-to-endCondition activators; activators that gate ordinary
+node firing; non-dice random behavior; `endedBy`; or batch end-condition
+aggregation, it does **not** belong to M1 — drop it. The surface grows one small
+behavior slice at a time, in lockstep with the engine that implements it, so the
+conformance suite stays green and meaningful. Changes to anything pinned in this
+document require a deliberate edit plus a schema/behavior changelog entry.

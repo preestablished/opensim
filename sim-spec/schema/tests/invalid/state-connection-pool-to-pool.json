@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "a", "type": "pool", "resources": { "default": 0 } },
+    { "id": "b", "type": "pool", "resources": { "default": 0 } }
+  ],
+  "connections": [
+    { "id": "stateBad", "kind": "state", "originId": "a", "targetId": "b", "label": ">=1" }
+  ]
+}

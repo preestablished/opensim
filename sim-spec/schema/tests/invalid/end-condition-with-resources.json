@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "ec",
+      "type": "endCondition",
+      "resources": { "default": 0 }
+    }
+  ],
+  "connections": []
+}

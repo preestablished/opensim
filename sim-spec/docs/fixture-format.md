@@ -74,6 +74,7 @@ runner MAY reject unknown top-level keys; at minimum it does not interpret them.
 |-------|:--------:|------|---------|
 | `series` | only when `mode == "quick"` | object `{ <nodeId>: number[] }` | The expected per-step value series, one entry per charted node. |
 | `batch` | only when `mode == "multiple"` | object | Expected Multiple Run matrix and per-step stats. |
+| `endConditionId` | no; quick mode only | string | Present iff the quick run is expected to terminate via an endCondition; names the firing endCondition node. |
 
 ### `expect.batch` object
 
@@ -114,12 +115,22 @@ Expected output rules:
    `showInChart: true`; `conform` then compares empty key-sets and passes
    trivially.
 
-2. **Each quick series, each batch matrix row, and each stats array has `N + 1`
-   entries**, indices `0..N`, where `N = run.steps`. Index 0 is the step-0
-   baseline (initial state, no firing); indices `1..N` are the values after each
-   executed step (`docs/contract-m1.md` §1). In multiple mode, each matrix has
-   exactly `run.iterations` rows, and each `expect.batch.stats.<node>` object
-   carries all six arrays: `min`, `max`, `sum`, `mean`, `median`, and `std`.
+2. **Each unterminated quick series, each batch matrix row, and each stats array
+   has `N + 1` entries**, indices `0..N`, where `N = run.steps`. Index 0 is the
+   step-0 baseline (initial state, no firing); indices `1..N` are the values
+   after each executed step (`docs/contract-m1.md` §1). For quick fixtures whose
+   diagram contains an `endCondition`, a series may be shorter: it has `k + 1`
+   entries when the run terminates after recording step `k <= N`. `validate`
+   accepts lengths `1..=N+1` for such quick fixtures because it does not
+   simulate. In multiple mode, each matrix has exactly `run.iterations` rows, and
+   each `expect.batch.stats.<node>` object carries all six arrays: `min`, `max`,
+   `sum`, `mean`, `median`, and `std`.
+
+2a. **`expect.endConditionId`, when present, names an existing `endCondition`
+   node and is allowed only in quick mode.** A quick fixture that reaches the
+   step limit omits it. Multiple/batch mode with any `endCondition` node is out
+   of scope for this increment because variable-length carry-forward aggregation
+   is deferred.
 
 3. **`series[node][0]` equals that node's initial held-resource count** — the
    step-0 baseline. For an M1 pool that is the sum of its `resources` counts
@@ -258,6 +269,9 @@ For quick fixtures, `expect.series` and the adapter's stdout `series`
 `conform` feeds the adapter `{ "diagram": <diagram>, "run": { "mode": "quick",
 "seed": <seed>, "steps": <steps> } }` (never `expect`) and then diffs the
 adapter's `series` against `expect.series` element-for-element with no tolerance.
+For end-conditioned quick fixtures, it also diffs adapter `endConditionId`
+against `expect.endConditionId`; both absent means the run reached the step
+limit.
 
 For multiple fixtures, the adapter boundary is unchanged: `conform` derives
 per-iteration seeds and calls the adapter once per iteration with a quick run.

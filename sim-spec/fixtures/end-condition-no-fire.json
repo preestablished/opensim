@@ -1,0 +1,22 @@
+{
+  "name": "end condition no fire",
+  "description": "An end condition remains false through the step limit, so the full series is emitted without endConditionId.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "src", "type": "source", "activationMode": "automatic" },
+      { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "ec", "type": "endCondition", "label": "Pool reaches ten" }
+    ],
+    "connections": [
+      { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" },
+      { "id": "act", "kind": "state", "originId": "pool", "targetId": "ec", "label": ">=10" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 3 },
+  "expect": {
+    "series": {
+      "pool": [0, 1, 2, 3]
+    }
+  }
+}

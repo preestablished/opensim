@@ -1,0 +1,29 @@
+{
+  "name": "win lose race",
+  "description": "Two pools race to an end condition; the faster pool reaches its threshold first and reports the firing endConditionId.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "srcA", "type": "source", "label": "Runner A", "activationMode": "automatic" },
+      { "id": "poolA", "type": "pool", "label": "A", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "srcB", "type": "source", "label": "Runner B", "activationMode": "automatic" },
+      { "id": "poolB", "type": "pool", "label": "B", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "ecA", "type": "endCondition", "label": "A wins" },
+      { "id": "ecB", "type": "endCondition", "label": "B wins" }
+    ],
+    "connections": [
+      { "id": "fillA", "kind": "resource", "originId": "srcA", "targetId": "poolA", "label": "2" },
+      { "id": "fillB", "kind": "resource", "originId": "srcB", "targetId": "poolB", "label": "1" },
+      { "id": "actA", "kind": "state", "originId": "poolA", "targetId": "ecA", "label": ">=5" },
+      { "id": "actB", "kind": "state", "originId": "poolB", "targetId": "ecB", "label": ">=5" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 10 },
+  "expect": {
+    "series": {
+      "poolA": [0, 2, 4, 6],
+      "poolB": [0, 1, 2, 3]
+    },
+    "endConditionId": "ecA"
+  }
+}

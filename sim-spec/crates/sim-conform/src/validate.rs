@@ -9,14 +9,16 @@
 //!    enums, `additionalProperties: false`, the string flow-rate `label`, and
 //!    the `showInChart: true`-on-source/drain rejection.
 //! 2. Referential endpoint checks (not expressible in JSON Schema): every
-//!    connection is source-to-pool, a pull (pool-to-drain, pool-to-pool, or
-//!    pool-to-converter), or converter-to-pool; `"all"` is valid only on drain
-//!    and pool-to-pool pull connections.
+//!    resource connection is source-to-pool, a pull (pool-to-drain,
+//!    pool-to-pool, or pool-to-converter), or converter-to-pool; every state
+//!    connection is a pool-to-endCondition activator; `"all"` is valid only on
+//!    drain and pool-to-pool pull connections.
 //! 3. Fixture self-consistency rules from `docs/fixture-format.md` (only when the
 //!    input is a fixture, not a bare diagram):
 //!    1. `expect.series` / `expect.batch.series` key-set equals the diagram's
 //!       `showInChart` nodes exactly;
-//!    2. each quick series or batch row length == `run.steps + 1`;
+//!    2. each ordinary quick series or batch row length == `run.steps + 1`
+//!       (end-conditioned quick series may be shorter);
 //!    3. `run.mode` is `"quick"` or `"multiple"`, with `iterations` only on
 //!       multiple runs;
 //!    4. every expected series/matrix/integer-stat value is a non-negative
@@ -162,7 +164,10 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
         if !seen_connection_ids.insert(c.id.as_str()) {
             duplicate_connection_ids.insert(c.id.as_str());
         }
-        if dice_label_requires_default_die(&c.label) && diagram.default_die.is_none() {
+        if c.kind == "resource"
+            && dice_label_requires_default_die(&c.label)
+            && diagram.default_die.is_none()
+        {
             out.push(format!(
                 "connection {}: dice label '{}' requires diagram.defaultDie",
                 c.id, c.label
@@ -172,20 +177,25 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
         let origin = diagram.nodes.iter().find(|n| n.id() == c.origin_id);
         let target = diagram.nodes.iter().find(|n| n.id() == c.target_id);
 
-        match (origin, target) {
-            (None, _) => out.push(format!(
+        match (c.kind.as_str(), origin, target) {
+            (_, None, _) => out.push(format!(
                 "connection {}: originId '{}' references no node",
                 c.id, c.origin_id
             )),
-            (_, None) => out.push(format!(
+            (_, _, None) => out.push(format!(
                 "connection {}: targetId '{}' references no node",
                 c.id, c.target_id
             )),
-            (Some(_), Some(_)) if c.origin_id == c.target_id => out.push(format!(
+            (_, Some(_), Some(_)) if c.origin_id == c.target_id => out.push(format!(
                 "connection {}: self-loop resource connection '{}' -> '{}' is not supported",
                 c.id, c.origin_id, c.target_id
             )),
-            (Some(Node::Source(_)), Some(Node::Pool(pool))) => {
+            ("resource", Some(Node::EndCondition(_)), Some(_))
+            | ("resource", Some(_), Some(Node::EndCondition(_))) => out.push(format!(
+                "connection {}: endCondition nodes cannot be resource connection endpoints",
+                c.id
+            )),
+            ("resource", Some(Node::Source(_)), Some(Node::Pool(pool))) => {
                 if c.label == "all" {
                     out.push(format!(
                         "connection {}: label \"all\" is only valid for pull connections",
@@ -198,10 +208,10 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                         .or_default() += 1;
                 }
             }
-            (Some(Node::Pool(_)), Some(Node::Drain(_))) => {
+            ("resource", Some(Node::Pool(_)), Some(Node::Drain(_))) => {
                 *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
             }
-            (Some(Node::Pool(_)), Some(Node::Pool(pool))) => {
+            ("resource", Some(Node::Pool(_)), Some(Node::Pool(pool))) => {
                 *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
                 if pool.capacity.is_some() {
                     *inbound_to_capacity_pool
@@ -209,7 +219,7 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                         .or_default() += 1;
                 }
             }
-            (Some(Node::Pool(_)), Some(Node::Converter(_))) => {
+            ("resource", Some(Node::Pool(_)), Some(Node::Converter(_))) => {
                 if c.label == "all" {
                     out.push(format!(
                         "connection {}: label \"all\" is not valid on converter input",
@@ -219,7 +229,7 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                 *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
                 *converter_inbound.entry(c.target_id.as_str()).or_default() += 1;
             }
-            (Some(Node::Converter(_)), Some(Node::Pool(pool))) => {
+            ("resource", Some(Node::Converter(_)), Some(Node::Pool(pool))) => {
                 if c.label == "all" {
                     out.push(format!(
                         "connection {}: label \"all\" is not valid on converter output",
@@ -233,10 +243,56 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                         .or_default() += 1;
                 }
             }
-            (Some(_), Some(_)) => out.push(format!(
+            ("resource", Some(_), Some(_)) => out.push(format!(
                 "connection {}: endpoint pair '{} -> {}' is not supported in M1",
                 c.id, c.origin_id, c.target_id
             )),
+            ("state", Some(Node::Pool(_)), Some(Node::EndCondition(_))) => {
+                if !is_condition_label(&c.label) {
+                    out.push(format!(
+                        "connection {}: state label '{}' is not a valid condition",
+                        c.id, c.label
+                    ));
+                }
+            }
+            ("state", Some(_), Some(_)) => out.push(format!(
+                "connection {}: state connections are limited to pool -> endCondition activators",
+                c.id
+            )),
+            (kind, Some(_), Some(_)) => out.push(format!(
+                "connection {}: unsupported connection kind '{kind}'",
+                c.id
+            )),
+        }
+    }
+
+    for node in &diagram.nodes {
+        if let Node::EndCondition(_) = node {
+            let inbound_state = diagram
+                .connections
+                .iter()
+                .filter(|c| c.kind == "state" && c.target_id == node.id())
+                .count();
+            if inbound_state != 1 {
+                out.push(format!(
+                    "endCondition '{}' has {inbound_state} inbound state connections; exactly one activator is required",
+                    node.id()
+                ));
+            }
+            let other_connections = diagram
+                .connections
+                .iter()
+                .filter(|c| {
+                    (c.origin_id == node.id() || c.target_id == node.id())
+                        && !(c.kind == "state" && c.target_id == node.id())
+                })
+                .count();
+            if other_connections > 0 {
+                out.push(format!(
+                    "endCondition '{}' has {other_connections} non-activator connections; no other connections are allowed",
+                    node.id()
+                ));
+            }
         }
     }
 
@@ -290,6 +346,25 @@ fn dice_label_requires_default_die(label: &str) -> bool {
     label[d_pos + 1..].is_empty()
 }
 
+fn is_condition_label(label: &str) -> bool {
+    for op in ["==", "!=", ">=", "<=", ">", "<", "="] {
+        if let Some(rest) = label.strip_prefix(op) {
+            return is_canonical_non_negative_integer(rest);
+        }
+    }
+    is_canonical_non_negative_integer(label)
+}
+
+fn is_canonical_non_negative_integer(value: &str) -> bool {
+    match value.as_bytes() {
+        b"0" => true,
+        [first, rest @ ..] if (b'1'..=b'9').contains(first) => {
+            rest.iter().all(|b| b.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
 /// Layer 3: fixture self-consistency rules.
 fn fixture_rule_violations(fx: &Fixture) -> Vec<String> {
     let mut out = Vec::new();
@@ -322,6 +397,16 @@ fn fixture_rule_violations(fx: &Fixture) -> Vec<String> {
 
     let expected_len: u64 = fx.run.steps.saturating_add(1);
     let chart_keys = chart_keys(&fx.diagram);
+    let has_end_condition = diagram_has_end_condition(&fx.diagram);
+    let end_condition_ids = end_condition_ids(&fx.diagram);
+
+    if let Some(id) = fx.expect.end_condition_id.as_deref() {
+        if !end_condition_ids.contains(id) {
+            out.push(format!(
+                "expect.endConditionId '{id}' does not name an existing endCondition node"
+            ));
+        }
+    }
 
     match fx.run.mode.as_str() {
         "quick" => {
@@ -331,15 +416,32 @@ fn fixture_rule_violations(fx: &Fixture) -> Vec<String> {
                 );
             }
             match &fx.expect.series {
-                Some(series) => {
-                    validate_quick_series(&mut out, series, &chart_keys, &fx.diagram, expected_len)
-                }
+                Some(series) => validate_quick_series(
+                    &mut out,
+                    series,
+                    &chart_keys,
+                    &fx.diagram,
+                    expected_len,
+                    has_end_condition,
+                ),
                 None => out.push(
                     "rule 3: expect.series is required when run.mode is \"quick\"".to_string(),
                 ),
             }
         }
         "multiple" => {
+            if has_end_condition {
+                out.push(
+                    "rule 3: run.mode \"multiple\" with endCondition nodes is out of scope"
+                        .to_string(),
+                );
+            }
+            if fx.expect.end_condition_id.is_some() {
+                out.push(
+                    "rule 3: expect.endConditionId is forbidden when run.mode is \"multiple\""
+                        .to_string(),
+                );
+            }
             if fx.expect.series.is_some() {
                 out.push(
                     "rule 3: expect.series is forbidden when run.mode is \"multiple\"".to_string(),
@@ -382,12 +484,29 @@ fn chart_keys(diagram: &Diagram) -> BTreeSet<&str> {
         .collect()
 }
 
+fn diagram_has_end_condition(diagram: &Diagram) -> bool {
+    diagram
+        .nodes
+        .iter()
+        .any(|n| matches!(n, Node::EndCondition(_)))
+}
+
+fn end_condition_ids(diagram: &Diagram) -> BTreeSet<&str> {
+    diagram
+        .nodes
+        .iter()
+        .filter(|n| matches!(n, Node::EndCondition(_)))
+        .map(Node::id)
+        .collect()
+}
+
 fn validate_quick_series(
     out: &mut Vec<String>,
     series: &BTreeMap<String, Vec<Value>>,
     chart_keys: &BTreeSet<&str>,
     diagram: &Diagram,
     expected_len: u64,
+    allow_shorter: bool,
 ) {
     let series_keys: BTreeSet<&str> = series.keys().map(String::as_str).collect();
     validate_key_set(
@@ -400,7 +519,15 @@ fn validate_quick_series(
     );
 
     for (node_id, arr) in series {
-        validate_series_row(out, "series", node_id, arr, diagram, expected_len);
+        validate_series_row(
+            out,
+            "series",
+            node_id,
+            arr,
+            diagram,
+            expected_len,
+            allow_shorter,
+        );
     }
 }
 
@@ -454,6 +581,7 @@ fn validate_batch(
                 row,
                 diagram,
                 expected_len,
+                false,
             );
         }
     }
@@ -497,9 +625,19 @@ fn validate_series_row(
     arr: &[Value],
     diagram: &Diagram,
     expected_len: u64,
+    allow_shorter: bool,
 ) {
-    // Rule 2: each series length == run.steps + 1.
-    if arr.len() as u64 != expected_len {
+    // Rule 2: each ordinary series length == run.steps + 1. End-conditioned
+    // quick fixtures may stop early after recording the terminating step.
+    let actual_len = arr.len() as u64;
+    if allow_shorter {
+        if actual_len == 0 || actual_len > expected_len {
+            out.push(format!(
+                "rule 2: {label} '{node_id}' has {} entries, expected 1..={expected_len} for an end-conditioned run",
+                arr.len()
+            ));
+        }
+    } else if actual_len != expected_len {
         out.push(format!(
             "rule 2: {label} '{node_id}' has {} entries, expected run.steps+1 = {expected_len}",
             arr.len()
