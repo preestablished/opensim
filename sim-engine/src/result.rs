@@ -31,12 +31,21 @@ pub struct RunResult {
     /// node id -> per-step values. Index `0` is the baseline; one entry follows
     /// per executed step, so a series for an `N`-step run has `N + 1` entries.
     series: BTreeMap<String, Vec<i64>>,
+    /// The firing endCondition id, present only when the quick run terminated
+    /// before the step limit.
+    #[serde(rename = "endConditionId", skip_serializing_if = "Option::is_none")]
+    end_condition_id: Option<String>,
 }
 
 impl RunResult {
     /// The recorded series, keyed by node id (deterministically ordered).
     pub fn series(&self) -> &BTreeMap<String, Vec<i64>> {
         &self.series
+    }
+
+    /// The firing endCondition id, if this run terminated early.
+    pub fn end_condition_id(&self) -> Option<&str> {
+        self.end_condition_id.as_deref()
     }
 }
 
@@ -204,9 +213,10 @@ impl RunRecorder {
     }
 
     /// Consume the recorder, producing the final [`RunResult`].
-    pub fn finish(self) -> RunResult {
+    pub fn finish(self, end_condition_id: Option<String>) -> RunResult {
         RunResult {
             series: self.series,
+            end_condition_id,
         }
     }
 }
@@ -223,7 +233,7 @@ mod tests {
         for v in [0, 1, 2, 3, 4, 5] {
             rec.record("pool", v);
         }
-        let result = rec.finish();
+        let result = rec.finish(None);
 
         // Semantic JSON equality with the contract's output object.
         assert_eq!(
@@ -242,7 +252,7 @@ mod tests {
         let mut rec = RunRecorder::new(["pool"]);
         rec.record("pool", 0);
         rec.record("pool", 1);
-        let result = rec.finish();
+        let result = rec.finish(None);
         assert_eq!(result.series()["pool"], vec![0, 1]);
     }
 
@@ -253,7 +263,7 @@ mod tests {
         let mut rec = RunRecorder::new(["pool"]);
         rec.record("pool", 3);
         rec.record("src", 99); // source is not charted -> ignored
-        let result = rec.finish();
+        let result = rec.finish(None);
         assert!(result.series().contains_key("pool"));
         assert!(!result.series().contains_key("src"));
         assert_eq!(result.series().len(), 1);
@@ -266,7 +276,7 @@ mod tests {
         rec.record("c", 1);
         rec.record("a", 1);
         rec.record("b", 1);
-        let result = rec.finish();
+        let result = rec.finish(None);
         let keys: Vec<&String> = result.series().keys().collect();
         assert_eq!(keys, vec!["a", "b", "c"]);
     }
@@ -276,13 +286,13 @@ mod tests {
         // Even one recorded value (the step-0 baseline) yields a present series.
         let mut rec = RunRecorder::new(["pool"]);
         rec.record("pool", 0);
-        let result = rec.finish();
+        let result = rec.finish(None);
         assert_eq!(result.series()["pool"], vec![0]);
     }
 
     #[test]
     fn empty_run_has_no_series() {
-        let result = RunRecorder::new(Vec::<String>::new()).finish();
+        let result = RunRecorder::new(Vec::<String>::new()).finish(None);
         assert_eq!(serde_json::to_string(&result).unwrap(), r#"{"series":{}}"#);
     }
 
@@ -291,7 +301,7 @@ mod tests {
         // A charted node that is registered but never recorded keeps its key with
         // an empty series (it would surface downstream as a conform length
         // mismatch, not a silently dropped key).
-        let result = RunRecorder::new(["pool"]).finish();
+        let result = RunRecorder::new(["pool"]).finish(None);
         assert_eq!(result.series()["pool"], Vec::<i64>::new());
         assert_eq!(
             serde_json::to_string(&result).unwrap(),
@@ -307,8 +317,18 @@ mod tests {
             rec.record("a", va);
             rec.record("b", vb);
         }
-        let result = rec.finish();
+        let result = rec.finish(None);
         assert_eq!(result.series()["a"], vec![0, 1, 2]);
         assert_eq!(result.series()["b"], vec![0, 2, 4]);
+    }
+
+    #[test]
+    fn end_condition_id_is_optional_and_serialized_when_present() {
+        let result = RunRecorder::new(["pool"]).finish(Some("ecA".to_string()));
+        assert_eq!(result.end_condition_id(), Some("ecA"));
+        assert_eq!(
+            serde_json::to_string(&result).unwrap(),
+            r#"{"series":{"pool":[]},"endConditionId":"ecA"}"#
+        );
     }
 }

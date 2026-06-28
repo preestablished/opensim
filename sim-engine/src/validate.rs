@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::error::EngineError;
-use crate::model::Diagram;
+use crate::model::{ConnectionKind, Diagram};
 
 /// The canonical M1 diagram schema, vendored from sim-spec and embedded at
 /// compile time (see the module docs on lockstep updates).
@@ -78,6 +78,8 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
     let mut capacity_pool_inbound = BTreeMap::<&str, usize>::new();
     let mut converter_inbound = BTreeMap::<&str, usize>::new();
     let mut converter_outbound = BTreeMap::<&str, usize>::new();
+    let mut end_condition_inbound = BTreeMap::<&str, usize>::new();
+    let mut end_condition_other = BTreeMap::<&str, usize>::new();
 
     for node in &diagram.nodes {
         match node {
@@ -95,12 +97,23 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                 converter_inbound.entry(converter.id.as_str()).or_default();
                 converter_outbound.entry(converter.id.as_str()).or_default();
             }
+            crate::model::Node::EndCondition(end_condition) => {
+                end_condition_inbound
+                    .entry(end_condition.id.as_str())
+                    .or_default();
+                end_condition_other
+                    .entry(end_condition.id.as_str())
+                    .or_default();
+            }
             crate::model::Node::Source(_) | crate::model::Node::Drain(_) => {}
         }
     }
 
     for c in &diagram.connections {
-        if diagram.default_die.is_none() && dice_label_without_explicit_faces(&c.label) {
+        if c.kind == ConnectionKind::Resource
+            && diagram.default_die.is_none()
+            && dice_label_without_explicit_faces(&c.label)
+        {
             violations.push(format!(
                 "connection {}: bare dice label {:?} requires diagram.defaultDie",
                 c.id, c.label
@@ -109,7 +122,8 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
 
         let origin = diagram.nodes.iter().find(|n| n.id() == c.origin_id);
         let target = diagram.nodes.iter().find(|n| n.id() == c.target_id);
-        if c.label == "all"
+        if c.kind == ConnectionKind::Resource
+            && c.label == "all"
             && (origin.is_some_and(|node| node.is_converter())
                 || target.is_some_and(|node| node.is_converter()))
         {
@@ -132,7 +146,45 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                 "connection {}: self-loop '{}' -> '{}' is not supported in M1",
                 c.id, c.origin_id, c.target_id
             )),
-            (Some(origin), Some(target)) if origin.is_source() && target.is_pool() => {
+            (Some(origin), Some(target))
+                if c.kind == ConnectionKind::State
+                    && origin.is_pool()
+                    && target.is_end_condition() =>
+            {
+                if let Err(err) = crate::condition::resolve_condition(&c.label, 0) {
+                    violations.push(format!(
+                        "connection {}: condition label {:?} is not resolvable: {err}",
+                        c.id, c.label
+                    ));
+                }
+                *end_condition_inbound
+                    .entry(c.target_id.as_str())
+                    .or_default() += 1;
+            }
+            (Some(_), Some(_)) if c.kind == ConnectionKind::State => {
+                violations.push(format!(
+                    "connection {}: state endpoint pair '{} -> {}' is not supported in M1",
+                    c.id, c.origin_id, c.target_id
+                ));
+            }
+            (Some(origin), Some(target))
+                if c.kind == ConnectionKind::Resource
+                    && (origin.is_end_condition() || target.is_end_condition()) =>
+            {
+                if origin.is_end_condition() {
+                    *end_condition_other.entry(c.origin_id.as_str()).or_default() += 1;
+                }
+                if target.is_end_condition() {
+                    *end_condition_other.entry(c.target_id.as_str()).or_default() += 1;
+                }
+                violations.push(format!(
+                    "connection {}: endCondition nodes cannot be resource endpoints",
+                    c.id
+                ));
+            }
+            (Some(origin), Some(target))
+                if c.kind == ConnectionKind::Resource && origin.is_source() && target.is_pool() =>
+            {
                 if c.label == "all" {
                     violations.push(format!(
                         "connection {}: label \"all\" is only valid for pull connections",
@@ -145,14 +197,22 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                         .or_default() += 1;
                 }
             }
-            (Some(origin), Some(target)) if origin.is_pool() && target.is_drain() => {
+            (Some(origin), Some(target))
+                if c.kind == ConnectionKind::Resource && origin.is_pool() && target.is_drain() =>
+            {
                 *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
             }
-            (Some(origin), Some(target)) if origin.is_pool() && target.is_converter() => {
+            (Some(origin), Some(target))
+                if c.kind == ConnectionKind::Resource
+                    && origin.is_pool()
+                    && target.is_converter() =>
+            {
                 *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
                 *converter_inbound.entry(c.target_id.as_str()).or_default() += 1;
             }
-            (Some(origin), Some(target)) if origin.is_pool() && target.is_pool() => {
+            (Some(origin), Some(target))
+                if c.kind == ConnectionKind::Resource && origin.is_pool() && target.is_pool() =>
+            {
                 *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
                 if target_capacity(diagram, c.target_id.as_str()).is_some() {
                     *capacity_pool_inbound
@@ -160,7 +220,11 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                         .or_default() += 1;
                 }
             }
-            (Some(origin), Some(target)) if origin.is_converter() && target.is_pool() => {
+            (Some(origin), Some(target))
+                if c.kind == ConnectionKind::Resource
+                    && origin.is_converter()
+                    && target.is_pool() =>
+            {
                 *converter_outbound.entry(c.origin_id.as_str()).or_default() += 1;
                 if target_capacity(diagram, c.target_id.as_str()).is_some() {
                     *capacity_pool_inbound
@@ -203,6 +267,22 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
         if count != 1 {
             violations.push(format!(
                 "converter '{converter_id}' has {count} outbound resource connections; exactly one is required"
+            ));
+        }
+    }
+
+    for (end_condition_id, count) in end_condition_inbound {
+        if count != 1 {
+            violations.push(format!(
+                "endCondition '{end_condition_id}' has {count} inbound state connections; exactly one is required"
+            ));
+        }
+    }
+
+    for (end_condition_id, count) in end_condition_other {
+        if count > 0 {
+            violations.push(format!(
+                "endCondition '{end_condition_id}' has {count} non-state connections; none are allowed"
             ));
         }
     }
@@ -296,8 +376,8 @@ pub fn check_unique_connection_ids(diagram: &Diagram) -> Result<(), EngineError>
 mod tests {
     use super::*;
     use crate::model::{
-        ActivationMode, Connection, ConnectionKind, ConverterNode, DrainNode, Node, PoolNode,
-        Resources, SourceNode,
+        ActivationMode, Connection, ConnectionKind, ConverterNode, DrainNode, EndConditionNode,
+        Node, PoolNode, Resources, SourceNode,
     };
 
     fn conn(id: &str) -> Connection {
@@ -359,10 +439,28 @@ mod tests {
         })
     }
 
+    fn end_condition(id: &str) -> Node {
+        Node::EndCondition(EndConditionNode {
+            id: id.to_string(),
+            label: None,
+            show_in_chart: None,
+        })
+    }
+
     fn endpoint_conn(id: &str, origin_id: &str, target_id: &str, label: &str) -> Connection {
         Connection {
             id: id.to_string(),
             kind: ConnectionKind::Resource,
+            origin_id: origin_id.to_string(),
+            target_id: target_id.to_string(),
+            label: label.to_string(),
+        }
+    }
+
+    fn state_conn(id: &str, origin_id: &str, target_id: &str, label: &str) -> Connection {
+        Connection {
+            id: id.to_string(),
+            kind: ConnectionKind::State,
             origin_id: origin_id.to_string(),
             target_id: target_id.to_string(),
             label: label.to_string(),
@@ -418,6 +516,24 @@ mod tests {
                 converter("conv"),
                 drain("drain"),
                 drain("other_drain"),
+            ],
+            connections,
+        }
+    }
+
+    fn end_condition_endpoint_diagram(connections: Vec<Connection>) -> Diagram {
+        Diagram {
+            version: 1,
+            id: None,
+            name: None,
+            default_die: None,
+            nodes: vec![
+                source("src"),
+                pool("pool"),
+                pool("other_pool"),
+                drain("drain"),
+                drain("other_drain"),
+                end_condition("ec"),
             ],
             connections,
         }
@@ -493,6 +609,77 @@ mod tests {
             endpoint_conn("convert_out", "conv", "other_pool", "1"),
         ]);
         assert!(check_endpoints(&d).is_ok());
+    }
+
+    #[test]
+    fn endpoint_matrix_accepts_pool_to_end_condition_state() {
+        let d = end_condition_endpoint_diagram(vec![state_conn("stop", "pool", "ec", ">=3")]);
+        assert!(check_endpoints(&d).is_ok());
+    }
+
+    #[test]
+    fn end_condition_requires_one_inbound_state_connection() {
+        let missing = end_condition_endpoint_diagram(vec![]);
+        match check_endpoints(&missing) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter().any(|m| {
+                    m.contains("endCondition 'ec'") && m.contains("0 inbound state connections")
+                }),
+                "got: {v:?}"
+            ),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+
+        let duplicate = end_condition_endpoint_diagram(vec![
+            state_conn("a", "pool", "ec", ">=3"),
+            state_conn("b", "other_pool", "ec", ">=4"),
+        ]);
+        match check_endpoints(&duplicate) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter().any(|m| {
+                    m.contains("endCondition 'ec'") && m.contains("2 inbound state connections")
+                }),
+                "got: {v:?}"
+            ),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn state_connection_must_be_pool_to_end_condition() {
+        for (origin, target) in [
+            ("src", "ec"),
+            ("drain", "ec"),
+            ("pool", "other_pool"),
+            ("pool", "drain"),
+        ] {
+            let d = end_condition_endpoint_diagram(vec![state_conn("bad", origin, target, ">=1")]);
+            match check_endpoints(&d) {
+                Err(EngineError::Validation(v)) => assert!(
+                    v.iter().any(|m| m.contains("state endpoint pair")),
+                    "{origin}->{target} got: {v:?}"
+                ),
+                other => panic!("expected Validation for {origin}->{target}, got: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn resource_connections_cannot_touch_end_conditions() {
+        for (origin, target) in [("pool", "ec"), ("ec", "pool")] {
+            let d = end_condition_endpoint_diagram(vec![
+                endpoint_conn("bad", origin, target, "1"),
+                state_conn("state", "pool", "ec", ">=1"),
+            ]);
+            match check_endpoints(&d) {
+                Err(EngineError::Validation(v)) => assert!(
+                    v.iter()
+                        .any(|m| m.contains("endCondition nodes cannot be resource endpoints")),
+                    "{origin}->{target} got: {v:?}"
+                ),
+                other => panic!("expected Validation for {origin}->{target}, got: {other:?}"),
+            }
+        }
     }
 
     #[test]

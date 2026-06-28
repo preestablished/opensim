@@ -205,7 +205,7 @@ fn rejects_wrong_version() {
 
 #[test]
 fn rejects_wrong_connection_kind() {
-    let f = GOLDEN.replace(r#""kind": "resource""#, r#""kind": "state""#);
+    let f = GOLDEN.replace(r#""kind": "resource""#, r#""kind": "trigger""#);
     assert_schema_rejected(&f);
 }
 
@@ -276,6 +276,73 @@ fn loads_converter_and_it_is_not_charted() {
     assert!(converter.is_converter());
     assert!(!converter.show_in_chart());
     assert_eq!(converter.initial_count(), None);
+}
+
+#[test]
+fn loads_end_condition_with_state_connection_and_explicit_show_in_chart_false() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+        { "id": "ec", "type": "endCondition", "label": "Done", "showInChart": false }
+      ],
+      "connections": [
+        { "id": "stop", "kind": "state", "originId": "pool", "targetId": "ec", "label": ">=5" }
+      ]
+    }"#;
+    let d = load(diagram).expect("valid endCondition diagram loads");
+    let end_condition = d.nodes.iter().find(|n| n.id() == "ec").unwrap();
+    assert!(end_condition.is_end_condition());
+    assert!(!end_condition.show_in_chart());
+    assert_eq!(end_condition.initial_count(), None);
+}
+
+#[test]
+fn rejects_end_condition_with_resources() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "ec", "type": "endCondition", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "stop", "kind": "state", "originId": "pool", "targetId": "ec", "label": ">=5" }
+      ]
+    }"#;
+    assert_schema_rejected(diagram);
+}
+
+#[test]
+fn rejects_malformed_condition_label() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "ec", "type": "endCondition" }
+      ],
+      "connections": [
+        { "id": "stop", "kind": "state", "originId": "pool", "targetId": "ec", "label": "D" }
+      ]
+    }"#;
+    assert_schema_rejected(diagram);
+}
+
+#[test]
+fn rejects_end_condition_without_state_connection() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "ec", "type": "endCondition" }
+      ],
+      "connections": []
+    }"#;
+    match assert_rejected(diagram) {
+        EngineError::Validation(v) => assert!(
+            v.iter().any(|m| m.contains("inbound state connections")),
+            "got: {v:?}"
+        ),
+        other => panic!("expected a validation error, got: {other}"),
+    }
 }
 
 #[test]

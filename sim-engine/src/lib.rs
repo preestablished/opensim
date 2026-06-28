@@ -19,6 +19,7 @@
 //! the `run` re-export). The `sim-engine-adapter` binary is a separate crate and
 //! sees only what this crate re-exports as `pub`.
 
+pub mod condition;
 pub mod engine;
 pub mod env;
 pub mod error;

@@ -50,7 +50,8 @@ pub struct Diagram {
     pub connections: Vec<Connection>,
 }
 
-/// An M1 node — exactly one of a `source`, `pool`, `drain`, or `converter`,
+/// An M1 node — exactly one of a `source`, `pool`, `drain`, `converter`, or
+/// `endCondition`,
 /// discriminated by the `type` tag. Modelling this as an enum (rather than a
 /// struct with optional fields) is what makes a malformed combination — e.g. a
 /// source with `resources`, or a pool without — unrepresentable / rejected.
@@ -65,6 +66,9 @@ pub enum Node {
     Drain(DrainNode),
     /// An automatic resource converter with one input and one output.
     Converter(ConverterNode),
+    /// A state activator that can terminate a quick run.
+    #[serde(rename = "endCondition")]
+    EndCondition(EndConditionNode),
 }
 
 /// A `source` node. It is `automatic` and push-out only; it carries no
@@ -169,6 +173,27 @@ pub struct ConverterNode {
     pub show_in_chart: Option<bool>,
 }
 
+/// An `endCondition` node. It has exactly one inbound pool state activator and
+/// carries no resources or value series.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EndConditionNode {
+    /// Unique node id, referenced by state connections.
+    pub id: String,
+    /// Display name (human-facing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// An endCondition carries no value series. The schema constrains this to
+    /// `false` (or omission); the field exists here only so explicit `false`
+    /// is not rejected by `deny_unknown_fields`.
+    #[serde(
+        rename = "showInChart",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub show_in_chart: Option<bool>,
+}
+
 /// The closed `resources` object. M1 has exactly one implicit color, id
 /// `"default"`; later color milestones add keys instead of changing the type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -196,12 +221,14 @@ pub enum OverflowAction {
     Drain,
 }
 
-/// A connection's kind. M1 has exactly one kind.
+/// A connection's kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionKind {
     /// Moves integer resource units from origin to target.
     Resource,
+    /// Reads origin state to activate a target end condition.
+    State,
 }
 
 /// A resource connection. The M1 endpoint constraints (`source -> pool`,
@@ -235,6 +262,7 @@ impl Node {
             Node::Pool(p) => &p.id,
             Node::Drain(d) => &d.id,
             Node::Converter(c) => &c.id,
+            Node::EndCondition(e) => &e.id,
         }
     }
 
@@ -258,6 +286,11 @@ impl Node {
         matches!(self, Node::Converter(_))
     }
 
+    /// Whether this node is an `endCondition`.
+    pub fn is_end_condition(&self) -> bool {
+        matches!(self, Node::EndCondition(_))
+    }
+
     /// Whether this node's value series is recorded. Only pools can be charted
     /// in M1 (a source carries no value series).
     pub fn show_in_chart(&self) -> bool {
@@ -266,6 +299,7 @@ impl Node {
             Node::Pool(p) => p.show_in_chart,
             Node::Drain(_) => false,
             Node::Converter(_) => false,
+            Node::EndCondition(_) => false,
         }
     }
 
@@ -277,6 +311,7 @@ impl Node {
             Node::Pool(p) => Some(p.resources.default),
             Node::Drain(_) => None,
             Node::Converter(_) => None,
+            Node::EndCondition(_) => None,
         }
     }
 }

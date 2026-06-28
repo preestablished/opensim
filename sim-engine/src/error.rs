@@ -40,6 +40,8 @@ pub enum EngineError {
     /// owns label parsing, so this wraps the underlying
     /// [`sim_expression::LabelError`] verbatim.
     Flow(sim_expression::LabelError),
+    /// A state activator condition `label` could not be resolved.
+    Condition(sim_expression::LabelError),
 }
 
 impl fmt::Display for EngineError {
@@ -59,6 +61,7 @@ impl fmt::Display for EngineError {
                 violations.join("; ")
             ),
             EngineError::Flow(e) => write!(f, "flow-rate resolution failed: {e}"),
+            EngineError::Condition(e) => write!(f, "condition resolution failed: {e}"),
         }
     }
 }
@@ -67,7 +70,7 @@ impl Error for EngineError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             // Chain to the underlying label error so callers can walk the cause.
-            EngineError::Flow(e) => Some(e),
+            EngineError::Flow(e) | EngineError::Condition(e) => Some(e),
             _ => None,
         }
     }

@@ -101,6 +101,27 @@ mod tests {
       "run": { "mode": "quick", "seed": 0, "steps": 5 }
     }"#;
 
+    const END_CONDITION_INPUT: &str = r#"{
+      "diagram": {
+        "version": 1,
+        "nodes": [
+          { "id": "srcA", "type": "source", "activationMode": "automatic" },
+          { "id": "srcB", "type": "source", "activationMode": "automatic" },
+          { "id": "poolA", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+          { "id": "poolB", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+          { "id": "ecA", "type": "endCondition" },
+          { "id": "ecB", "type": "endCondition" }
+        ],
+        "connections": [
+          { "id": "fillA", "kind": "resource", "originId": "srcA", "targetId": "poolA", "label": "2" },
+          { "id": "fillB", "kind": "resource", "originId": "srcB", "targetId": "poolB", "label": "1" },
+          { "id": "stopA", "kind": "state", "originId": "poolA", "targetId": "ecA", "label": ">=5" },
+          { "id": "stopB", "kind": "state", "originId": "poolB", "targetId": "ecB", "label": ">=5" }
+        ]
+      },
+      "run": { "mode": "quick", "seed": 0, "steps": 10 }
+    }"#;
+
     #[test]
     fn golden_input_produces_the_contract_output() {
         assert_eq!(
@@ -120,6 +141,14 @@ mod tests {
         assert_eq!(
             process(BATHTUB_INPUT).unwrap(),
             r#"{"series":{"pool":[0,2,3,4,5,6]}}"#
+        );
+    }
+
+    #[test]
+    fn end_condition_input_emits_truncated_series_and_id() {
+        assert_eq!(
+            process(END_CONDITION_INPUT).unwrap(),
+            r#"{"series":{"poolA":[0,2,4,6],"poolB":[0,1,2,3]},"endConditionId":"ecA"}"#
         );
     }
 

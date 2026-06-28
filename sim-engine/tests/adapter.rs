@@ -45,6 +45,27 @@ const BATHTUB_INPUT: &str = r#"{
   "run": { "mode": "quick", "seed": 0, "steps": 5 }
 }"#;
 
+const END_CONDITION_INPUT: &str = r#"{
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "srcA", "type": "source", "activationMode": "automatic" },
+      { "id": "srcB", "type": "source", "activationMode": "automatic" },
+      { "id": "poolA", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "poolB", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "ecA", "type": "endCondition" },
+      { "id": "ecB", "type": "endCondition" }
+    ],
+    "connections": [
+      { "id": "fillA", "kind": "resource", "originId": "srcA", "targetId": "poolA", "label": "2" },
+      { "id": "fillB", "kind": "resource", "originId": "srcB", "targetId": "poolB", "label": "1" },
+      { "id": "stopA", "kind": "state", "originId": "poolA", "targetId": "ecA", "label": ">=5" },
+      { "id": "stopB", "kind": "state", "originId": "poolB", "targetId": "ecB", "label": ">=5" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 10 }
+}"#;
+
 struct AdapterRun {
     stdout: String,
     stderr: String,
@@ -129,6 +150,23 @@ fn bathtub_run_round_trips() {
     assert_eq!(
         value,
         serde_json::json!({ "series": { "pool": [0, 2, 3, 4, 5, 6] } })
+    );
+}
+
+#[test]
+fn end_condition_run_round_trips_with_end_condition_id() {
+    let run = run_adapter(END_CONDITION_INPUT);
+    assert!(run.success, "expected exit 0, got {:?}", run.exit_code);
+    let value: serde_json::Value = serde_json::from_str(&run.stdout).expect("valid JSON");
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "series": {
+                "poolA": [0, 2, 4, 6],
+                "poolB": [0, 1, 2, 3]
+            },
+            "endConditionId": "ecA"
+        })
     );
 }
 

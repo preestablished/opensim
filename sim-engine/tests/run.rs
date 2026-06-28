@@ -135,6 +135,25 @@ const CONVERTER_CHAIN: &str = r#"{
   ]
 }"#;
 
+const WIN_LOSE_RACE_END_CONDITION: &str = r#"{
+  "version": 1,
+  "name": "win/lose race",
+  "nodes": [
+    { "id": "srcA", "type": "source", "activationMode": "automatic" },
+    { "id": "srcB", "type": "source", "activationMode": "automatic" },
+    { "id": "poolA", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+    { "id": "poolB", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+    { "id": "ecA", "type": "endCondition" },
+    { "id": "ecB", "type": "endCondition" }
+  ],
+  "connections": [
+    { "id": "fillA", "kind": "resource", "originId": "srcA", "targetId": "poolA", "label": "2" },
+    { "id": "fillB", "kind": "resource", "originId": "srcB", "targetId": "poolB", "label": "1" },
+    { "id": "stopA", "kind": "state", "originId": "poolA", "targetId": "ecA", "label": ">=5" },
+    { "id": "stopB", "kind": "state", "originId": "poolB", "targetId": "ecB", "label": ">=5" }
+  ]
+}"#;
+
 fn params(mode: &str, seed: u64, steps: u64) -> RunParams {
     RunParams {
         mode: mode.to_string(),
@@ -293,6 +312,75 @@ fn converter_zero_input_rate_is_idle() {
     let result = run(&diagram, params("quick", 0, 3)).unwrap();
     assert_eq!(result.series()["raw"], vec![5, 5, 5, 5]);
     assert_eq!(result.series()["product"], vec![0, 0, 0, 0]);
+}
+
+#[test]
+fn win_lose_race_end_condition_matches_contract() {
+    let diagram = load(WIN_LOSE_RACE_END_CONDITION).unwrap();
+    let result = run(&diagram, params("quick", 0, 10)).unwrap();
+    assert_eq!(result.series()["poolA"], vec![0, 2, 4, 6]);
+    assert_eq!(result.series()["poolB"], vec![0, 1, 2, 3]);
+    assert_eq!(result.end_condition_id(), Some("ecA"));
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        serde_json::json!({
+            "series": {
+                "poolA": [0, 2, 4, 6],
+                "poolB": [0, 1, 2, 3]
+            },
+            "endConditionId": "ecA"
+        })
+    );
+}
+
+#[test]
+fn no_end_condition_fires_records_full_series_without_end_condition_id() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "ec", "type": "endCondition" }
+          ],
+          "connections": [
+            { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" },
+            { "id": "stop", "kind": "state", "originId": "pool", "targetId": "ec", "label": ">10" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let result = run(&diagram, params("quick", 0, 3)).unwrap();
+    assert_eq!(result.series()["pool"], vec![0, 1, 2, 3]);
+    assert_eq!(result.end_condition_id(), None);
+    assert_eq!(
+        serde_json::to_string(&result).unwrap(),
+        r#"{"series":{"pool":[0,1,2,3]}}"#
+    );
+}
+
+#[test]
+fn simultaneous_end_conditions_tie_break_by_smallest_node_id() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "pool", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "zEnd", "type": "endCondition" },
+            { "id": "aEnd", "type": "endCondition" }
+          ],
+          "connections": [
+            { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" },
+            { "id": "stopZ", "kind": "state", "originId": "pool", "targetId": "zEnd", "label": ">=1" },
+            { "id": "stopA", "kind": "state", "originId": "pool", "targetId": "aEnd", "label": ">=1" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let result = run(&diagram, params("quick", 0, 5)).unwrap();
+    assert_eq!(result.series()["pool"], vec![0, 1]);
+    assert_eq!(result.end_condition_id(), Some("aEnd"));
 }
 
 #[test]
@@ -662,6 +750,18 @@ fn multiple_run_rejects_zero_iterations() {
     match err {
         EngineError::Validation(v) => {
             assert!(v.iter().any(|m| m.contains("iterations")), "got: {v:?}");
+        }
+        other => panic!("expected Validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn multiple_run_rejects_end_conditions() {
+    let diagram = load(WIN_LOSE_RACE_END_CONDITION).unwrap();
+    let err = run_multiple(&diagram, multi_params(0, 3, 2)).unwrap_err();
+    match err {
+        EngineError::Validation(v) => {
+            assert!(v.iter().any(|m| m.contains("endCondition")), "got: {v:?}");
         }
         other => panic!("expected Validation error, got: {other}"),
     }

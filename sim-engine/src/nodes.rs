@@ -52,6 +52,8 @@ pub enum NodeState {
     Drain(DrainState),
     /// An automatic converter with a carried buffer.
     Converter(ConverterState),
+    /// An end condition carries no runtime state.
+    EndCondition(EndConditionState),
 }
 
 impl NodeState {
@@ -67,6 +69,7 @@ impl NodeState {
             )),
             Node::Drain(_) => NodeState::Drain(DrainState::new()),
             Node::Converter(_) => NodeState::Converter(ConverterState::new()),
+            Node::EndCondition(_) => NodeState::EndCondition(EndConditionState::new()),
         }
     }
 }
@@ -106,6 +109,17 @@ impl DrainState {
     /// Create a drain's runtime state.
     pub fn new() -> Self {
         DrainState
+    }
+}
+
+/// Runtime state of an `endCondition`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EndConditionState;
+
+impl EndConditionState {
+    /// Create an endCondition's runtime state.
+    pub fn new() -> Self {
+        EndConditionState
     }
 }
 
@@ -445,6 +459,7 @@ mod tests {
                 }
                 NodeState::Drain(_) => assert!(node.is_drain()),
                 NodeState::Converter(_) => assert!(node.is_converter()),
+                NodeState::EndCondition(_) => assert!(node.is_end_condition()),
             }
         }
     }

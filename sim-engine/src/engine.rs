@@ -28,10 +28,11 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::condition::resolve_condition;
 use crate::env::SnapshotEnv;
 use crate::error::EngineError;
 use crate::flow::resolve_flow_rate;
-use crate::model::{Diagram, OverflowAction};
+use crate::model::{ConnectionKind, Diagram, OverflowAction};
 use crate::nodes::NodeState;
 use crate::result::{BatchResult, RunRecorder, RunResult};
 use crate::rng::SeededRng;
@@ -109,6 +110,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
         .collect();
     let mut recorder = RunRecorder::new(charted_ids.iter().cloned());
     let mut flow_order: Vec<usize> = (0..diagram.connections.len()).collect();
+    flow_order.retain(|&index| diagram.connections[index].kind == ConnectionKind::Resource);
     flow_order.sort_by(|&left, &right| {
         let left_conn = &diagram.connections[left];
         let right_conn = &diagram.connections[right];
@@ -129,6 +131,31 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
         })
         .map(|conn| (conn.origin_id.clone(), conn.target_id.clone()))
         .collect();
+    let mut end_conditions: Vec<EndConditionBinding> = diagram
+        .nodes
+        .iter()
+        .filter(|node| node.is_end_condition())
+        .map(|node| {
+            let conn = diagram
+                .connections
+                .iter()
+                .find(|conn| {
+                    conn.kind == ConnectionKind::State && conn.target_id.as_str() == node.id()
+                })
+                .expect("validated endCondition has one inbound state connection");
+            EndConditionBinding {
+                end_condition_id: node.id().to_string(),
+                origin_pool_id: conn.origin_id.clone(),
+                label: conn.label.clone(),
+            }
+        })
+        .collect();
+    end_conditions.sort_by(|left, right| {
+        left.end_condition_id
+            .as_bytes()
+            .cmp(right.end_condition_id.as_bytes())
+    });
+    let mut end_condition_id = None;
 
     // Step 0: baseline, no firing.
     for id in &charted_ids {
@@ -144,7 +171,10 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             .iter()
             .filter_map(|(id, st)| match st {
                 NodeState::Pool(p) => Some((id.clone(), p.value())),
-                NodeState::Source(_) | NodeState::Drain(_) | NodeState::Converter(_) => None,
+                NodeState::Source(_)
+                | NodeState::Drain(_)
+                | NodeState::Converter(_)
+                | NodeState::EndCondition(_) => None,
             })
             .collect();
         let env = SnapshotEnv::new(&snapshot, diagram.default_die);
@@ -225,7 +255,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                                 target.stage_inbound(accepted);
                             }
                         }
-                        Some(NodeState::Source(_)) | None => {}
+                        Some(NodeState::Source(_)) | Some(NodeState::EndCondition(_)) | None => {}
                     }
                 }
                 Some(NodeState::Converter(_)) => {
@@ -243,7 +273,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                 // A validated diagram always has supported endpoints.
                 // Missing/drain origins are reachable only on hand-constructed
                 // unvalidated input and stage nothing.
-                Some(NodeState::Drain(_)) | None => {}
+                Some(NodeState::Drain(_)) | Some(NodeState::EndCondition(_)) | None => {}
             }
         }
 
@@ -275,7 +305,10 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
         for st in node_states.values_mut() {
             match st {
                 NodeState::Pool(p) => p.commit(),
-                NodeState::Source(_) | NodeState::Drain(_) | NodeState::Converter(_) => {}
+                NodeState::Source(_)
+                | NodeState::Drain(_)
+                | NodeState::Converter(_)
+                | NodeState::EndCondition(_) => {}
             }
         }
 
@@ -283,9 +316,20 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
         for id in &charted_ids {
             recorder.record(id, charted_value(&node_states, id));
         }
+
+        for binding in &end_conditions {
+            let value = charted_value(&node_states, binding.origin_pool_id.as_str());
+            if resolve_condition(binding.label.as_str(), value)? {
+                end_condition_id = Some(binding.end_condition_id.clone());
+                break;
+            }
+        }
+        if end_condition_id.is_some() {
+            break;
+        }
     }
 
-    Ok(recorder.finish())
+    Ok(recorder.finish(end_condition_id))
 }
 
 /// Play a deterministic Monte Carlo batch over a validated diagram.
@@ -298,6 +342,11 @@ pub fn run_multiple(diagram: &Diagram, params: MultiRunParams) -> Result<BatchRe
     if params.iterations == 0 {
         return Err(EngineError::Validation(vec![
             "run.iterations must be at least 1".to_string(),
+        ]));
+    }
+    if diagram.nodes.iter().any(|node| node.is_end_condition()) {
+        return Err(EngineError::Validation(vec![
+            "run_multiple does not support endCondition nodes in M1".to_string(),
         ]));
     }
 
@@ -324,6 +373,13 @@ pub fn run_multiple(diagram: &Diagram, params: MultiRunParams) -> Result<BatchRe
     }
 
     Ok(BatchResult::from_matrix(params.iterations, matrix))
+}
+
+#[derive(Debug, Clone)]
+struct EndConditionBinding {
+    end_condition_id: String,
+    origin_pool_id: String,
+    label: String,
 }
 
 fn free_space(
