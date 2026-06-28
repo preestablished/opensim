@@ -368,6 +368,18 @@ mod tests {
     }
 
     #[test]
+    fn flow_rate_tokenizer_rejects_modifier_like_forms_with_parse_error() {
+        for bad in [
+            "+", "-", "+1", "-1", "+1/3", "-2/4", "1/3", "++1", "+1x", "+x%", "+xi", "-0.3", ">=3",
+        ] {
+            assert!(
+                matches!(tokenize(bad), Err(LabelError::Parse(_))),
+                "expected Parse error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_overflowing_integer_with_out_of_range() {
         let huge = "99999999999999999999999999";
         assert!(matches!(tokenize(huge), Err(LabelError::OutOfRange(_))));
@@ -469,7 +481,8 @@ mod tests {
     #[test]
     fn condition_tokenizer_rejects_deferred_and_flow_rate_forms() {
         for bad in [
-            "D6", "all", "+3", "-3", "20%", "2..5", "3-6", "*", "!", "café", "→",
+            "D6", "all", "+", "-", "+1", "-1", "+1/3", "-2/4", "1/3", "++1", "+1x", "+x%", "+xi",
+            "-0.3", "20%", "2..5", "3-6", "*", "!", "café", "→",
         ] {
             assert!(
                 matches!(tokenize_condition(bad), Err(LabelError::Parse(_))),

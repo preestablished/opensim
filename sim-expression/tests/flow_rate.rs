@@ -188,6 +188,27 @@ fn deferred_forms_error_rather_than_half_evaluating() {
 }
 
 #[test]
+fn modifier_like_forms_remain_flow_rate_parse_errors() {
+    // These labels are reserved for state-connection modifier work. Before that
+    // implementation lands, the flow-rate API must continue rejecting them.
+    for label in [
+        "+", "-", "+1", "-1", "+1/3", "-2/4", "1/3", "++1", "+1x", "+x%", "+xi", "-0.3", ">=3",
+    ] {
+        let result = eval(label);
+        assert!(
+            matches!(result, Err(LabelError::Parse(_))),
+            "expected flow-rate Parse error for modifier-like form {label:?}, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn existing_flow_rate_forms_remain_valid_while_modifier_forms_are_rejected() {
+    assert_eq!(eval("D6"), Ok(FlowRate::Fixed(2)));
+    assert_eq!(eval("all"), Ok(FlowRate::All));
+}
+
+#[test]
 fn integer_overflow_is_out_of_range() {
     assert!(matches!(
         eval("99999999999999999999"),
