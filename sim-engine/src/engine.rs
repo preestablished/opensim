@@ -24,7 +24,7 @@
 //! A recorded series therefore has exactly `steps + 1` entries (indices
 //! `0..=steps`). All arithmetic is integer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
@@ -131,6 +131,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
         })
         .map(|conn| (conn.origin_id.clone(), conn.target_id.clone()))
         .collect();
+    let activators = activators_by_target(diagram, &node_states);
     let mut end_conditions: Vec<EndConditionBinding> = diagram
         .nodes
         .iter()
@@ -178,12 +179,16 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             })
             .collect();
         let env = SnapshotEnv::new(&snapshot, diagram.default_die);
+        let inhibited = inhibited_nodes(&activators, &snapshot)?;
 
         // Eligibility + stage. Source origins push into pools; pool origins are
         // pull requests from drains or target pools. Availability and free
         // capacity are read from `snapshot`, never from staged writes.
         for &conn_index in &flow_order {
             let conn = &diagram.connections[conn_index];
+            if resource_connection_is_inhibited(conn, &node_states, &inhibited) {
+                continue;
+            }
             let rate = resolve_flow_rate(&conn.label, &env, &mut rng)?;
             match node_states.get(conn.origin_id.as_str()) {
                 Some(NodeState::Source(s)) => {
@@ -380,6 +385,85 @@ struct EndConditionBinding {
     end_condition_id: String,
     origin_pool_id: String,
     label: String,
+}
+
+#[derive(Debug, Clone)]
+struct ActivatorBinding {
+    origin_pool_id: String,
+    label: String,
+}
+
+fn activators_by_target(
+    diagram: &Diagram,
+    states: &BTreeMap<String, NodeState>,
+) -> BTreeMap<String, Vec<ActivatorBinding>> {
+    let mut activators = BTreeMap::<String, Vec<ActivatorBinding>>::new();
+    for conn in &diagram.connections {
+        if conn.kind != ConnectionKind::State {
+            continue;
+        }
+        if !matches!(
+            states.get(conn.origin_id.as_str()),
+            Some(NodeState::Pool(_))
+        ) {
+            continue;
+        }
+        if !matches!(
+            states.get(conn.target_id.as_str()),
+            Some(NodeState::Source(_)) | Some(NodeState::Drain(_))
+        ) {
+            continue;
+        }
+        activators
+            .entry(conn.target_id.clone())
+            .or_default()
+            .push(ActivatorBinding {
+                origin_pool_id: conn.origin_id.clone(),
+                label: conn.label.clone(),
+            });
+    }
+    activators
+}
+
+fn inhibited_nodes(
+    activators: &BTreeMap<String, Vec<ActivatorBinding>>,
+    snapshot: &BTreeMap<String, u64>,
+) -> Result<BTreeSet<String>, EngineError> {
+    let mut inhibited = BTreeSet::new();
+    for (target_id, bindings) in activators {
+        let mut all_true = true;
+        for binding in bindings {
+            let value = snapshot
+                .get(binding.origin_pool_id.as_str())
+                .copied()
+                .unwrap_or(0);
+            if !resolve_condition(binding.label.as_str(), value)? {
+                all_true = false;
+            }
+        }
+        if !all_true {
+            inhibited.insert(target_id.clone());
+        }
+    }
+    Ok(inhibited)
+}
+
+fn resource_connection_is_inhibited(
+    conn: &crate::model::Connection,
+    states: &BTreeMap<String, NodeState>,
+    inhibited: &BTreeSet<String>,
+) -> bool {
+    if matches!(
+        states.get(conn.origin_id.as_str()),
+        Some(NodeState::Source(_))
+    ) && inhibited.contains(conn.origin_id.as_str())
+    {
+        return true;
+    }
+    matches!(
+        states.get(conn.target_id.as_str()),
+        Some(NodeState::Drain(_))
+    ) && inhibited.contains(conn.target_id.as_str())
 }
 
 fn free_space(

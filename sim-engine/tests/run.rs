@@ -414,6 +414,52 @@ fn dice_draw_order_mixed_matches_sim_spec_golden() {
 }
 
 #[test]
+fn activator_source_threshold_matches_sim_spec_golden() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/activator-source-threshold.json");
+    assert_eq!(run_fixture(FIXTURE), fixture_expect(FIXTURE));
+}
+
+#[test]
+fn activator_drain_gate_matches_sim_spec_golden() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/activator-drain-gate.json");
+    assert_eq!(run_fixture(FIXTURE), fixture_expect(FIXTURE));
+}
+
+#[test]
+fn activator_conjunction_matches_sim_spec_golden() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/activator-conjunction.json");
+    assert_eq!(run_fixture(FIXTURE), fixture_expect(FIXTURE));
+}
+
+#[test]
+fn inhibited_dice_source_draws_only_after_activator_passes() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "feeder", "type": "source", "activationMode": "automatic" },
+            { "id": "gauge", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "dice", "type": "source", "activationMode": "automatic" },
+            { "id": "out", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "a_fill_gauge", "kind": "resource", "originId": "feeder", "targetId": "gauge", "label": "1" },
+            { "id": "gate_dice", "kind": "state", "originId": "gauge", "targetId": "dice", "label": ">=2" },
+            { "id": "z_dice_out", "kind": "resource", "originId": "dice", "targetId": "out", "label": "D6" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let result = run(&diagram, params("quick", 0, 5)).unwrap();
+    assert_eq!(result.series()["gauge"], vec![0, 1, 2, 3, 4, 5]);
+    assert_eq!(
+        result.series()["out"],
+        vec![0, 0, 0, 2, 3, 5],
+        "the first post-activation rolls must be the seed's first D6 draws"
+    );
+}
+
+#[test]
 fn dice_runs_are_deterministic_for_same_diagram_and_seed() {
     const FIXTURE: &str = include_str!("../../sim-spec/fixtures/dice-2d6-source.json");
     assert_eq!(run_fixture(FIXTURE), run_fixture(FIXTURE));
@@ -741,6 +787,35 @@ fn multiple_run_d6_matrix_matches_derived_single_runs_and_widens() {
     assert_eq!(stats[4].min, 10);
     assert_eq!(stats[4].max, 16);
     assert_eq!(stats[4].sum, 55);
+}
+
+#[test]
+fn multiple_run_with_activators_is_reproducible() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/activator-source-threshold.json");
+    let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    let diagram = load_value(fixture["diagram"].clone()).unwrap();
+
+    let batch = run_multiple(&diagram, multi_params(0, 8, 3)).unwrap();
+    assert_eq!(
+        batch.matrix()["gauge"],
+        vec![
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
+        ]
+    );
+    assert_eq!(
+        batch.matrix()["out"],
+        vec![
+            vec![0, 0, 0, 0, 0, 1, 2, 3, 4],
+            vec![0, 0, 0, 0, 0, 1, 2, 3, 4],
+            vec![0, 0, 0, 0, 0, 1, 2, 3, 4],
+        ]
+    );
+    assert_eq!(
+        batch,
+        run_multiple(&diagram, multi_params(0, 8, 3)).unwrap()
+    );
 }
 
 #[test]

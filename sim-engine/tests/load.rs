@@ -298,6 +298,33 @@ fn loads_end_condition_with_state_connection_and_explicit_show_in_chart_false() 
 }
 
 #[test]
+fn loads_source_and_drain_state_activators() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "ctrl", "type": "pool", "resources": { "default": 0 } },
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "resources": { "default": 3 } },
+        { "id": "drain", "type": "drain", "activationMode": "automatic" }
+      ],
+      "connections": [
+        { "id": "gate_src", "kind": "state", "originId": "ctrl", "targetId": "src", "label": ">=1" },
+        { "id": "gate_drain", "kind": "state", "originId": "ctrl", "targetId": "drain", "label": "<=9" },
+        { "id": "fill", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" },
+        { "id": "empty", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "1" }
+      ]
+    }"#;
+    let d = load(diagram).expect("valid source/drain activators load");
+    assert_eq!(
+        d.connections
+            .iter()
+            .filter(|conn| conn.kind == sim_engine::model::ConnectionKind::State)
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn rejects_end_condition_with_resources() {
     let diagram = r#"{
       "version": 1,
@@ -325,6 +352,48 @@ fn rejects_malformed_condition_label() {
       ]
     }"#;
     assert_schema_rejected(diagram);
+}
+
+#[test]
+fn rejects_source_activator_with_non_pool_origin() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src_a", "type": "source", "activationMode": "automatic" },
+        { "id": "src_b", "type": "source", "activationMode": "automatic" }
+      ],
+      "connections": [
+        { "id": "bad", "kind": "state", "originId": "src_a", "targetId": "src_b", "label": ">=1" }
+      ]
+    }"#;
+    match assert_rejected(diagram) {
+        EngineError::Validation(v) => assert!(
+            v.iter().any(|m| m.contains("state endpoint pair")),
+            "got: {v:?}"
+        ),
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn rejects_activator_targeting_pool() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "ctrl", "type": "pool", "resources": { "default": 0 } },
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "bad", "kind": "state", "originId": "ctrl", "targetId": "pool", "label": ">=1" }
+      ]
+    }"#;
+    match assert_rejected(diagram) {
+        EngineError::Validation(v) => assert!(
+            v.iter().any(|m| m.contains("state endpoint pair")),
+            "got: {v:?}"
+        ),
+        other => panic!("expected a validation error, got: {other}"),
+    }
 }
 
 #[test]

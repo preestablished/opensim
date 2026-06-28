@@ -62,13 +62,15 @@ pub fn validate_schema(diagram: &Value) -> Result<(), EngineError> {
     }
 }
 
-/// Enforce the M1 endpoint constraints: each connection must be `source -> pool`,
-/// `pool -> pool`, `pool -> drain`, `pool -> converter`, or `converter -> pool`;
-/// `"all"` is valid only for non-converter pull connections; bare dice labels
-/// require `defaultDie`; self-loops are rejected; capacity pools must start
-/// within capacity and have at most one inbound resource connection; each pool
-/// can have at most one outbound pull connection; and each converter has exactly
-/// one inbound and one outbound resource connection.
+/// Enforce the M1 endpoint constraints: each resource connection must be
+/// `source -> pool`, `pool -> pool`, `pool -> drain`, `pool -> converter`, or
+/// `converter -> pool`; each state connection must be `pool -> source`,
+/// `pool -> drain`, or `pool -> endCondition`; `"all"` is valid only for
+/// non-converter pull connections; bare dice labels require `defaultDie`;
+/// self-loops are rejected; capacity pools must start within capacity and have
+/// at most one inbound resource connection; each pool can have at most one
+/// outbound pull resource connection; and each converter has exactly one inbound
+/// and one outbound resource connection.
 ///
 /// Collects every violation (rather than failing on the first) so a malformed
 /// diagram reports all its endpoint problems at once.
@@ -160,6 +162,18 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                 *end_condition_inbound
                     .entry(c.target_id.as_str())
                     .or_default() += 1;
+            }
+            (Some(origin), Some(target))
+                if c.kind == ConnectionKind::State
+                    && origin.is_pool()
+                    && (target.is_source() || target.is_drain()) =>
+            {
+                if let Err(err) = crate::condition::resolve_condition(&c.label, 0) {
+                    violations.push(format!(
+                        "connection {}: condition label {:?} is not resolvable: {err}",
+                        c.id, c.label
+                    ));
+                }
             }
             (Some(_), Some(_)) if c.kind == ConnectionKind::State => {
                 violations.push(format!(
@@ -618,6 +632,16 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_matrix_accepts_pool_to_source_and_drain_state_activators() {
+        let d = endpoint_diagram(vec![
+            state_conn("gate_source", "pool", "src", ">=3"),
+            state_conn("gate_drain", "other_pool", "drain", "<=9"),
+            state_conn("gate_drain_again", "pool", "drain", "1"),
+        ]);
+        assert!(check_endpoints(&d).is_ok());
+    }
+
+    #[test]
     fn end_condition_requires_one_inbound_state_connection() {
         let missing = end_condition_endpoint_diagram(vec![]);
         match check_endpoints(&missing) {
@@ -646,14 +670,19 @@ mod tests {
     }
 
     #[test]
-    fn state_connection_must_be_pool_to_end_condition() {
+    fn state_connection_must_have_pool_origin_and_supported_target() {
         for (origin, target) in [
             ("src", "ec"),
             ("drain", "ec"),
             ("pool", "other_pool"),
-            ("pool", "drain"),
+            ("pool", "conv"),
+            ("src", "drain"),
         ] {
-            let d = end_condition_endpoint_diagram(vec![state_conn("bad", origin, target, ">=1")]);
+            let d = if target == "conv" {
+                converter_endpoint_diagram(vec![state_conn("bad", origin, target, ">=1")])
+            } else {
+                end_condition_endpoint_diagram(vec![state_conn("bad", origin, target, ">=1")])
+            };
             match check_endpoints(&d) {
                 Err(EngineError::Validation(v)) => assert!(
                     v.iter().any(|m| m.contains("state endpoint pair")),
@@ -662,6 +691,29 @@ mod tests {
                 other => panic!("expected Validation for {origin}->{target}, got: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn state_activator_condition_labels_must_resolve() {
+        let d = endpoint_diagram(vec![state_conn("bad", "pool", "src", "D")]);
+        match check_endpoints(&d) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter()
+                    .any(|m| { m.contains("condition label") && m.contains("not resolvable") }),
+                "got: {v:?}"
+            ),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn state_activators_do_not_count_as_pool_outbound_pulls() {
+        let d = endpoint_diagram(vec![
+            endpoint_conn("empty", "pool", "drain", "1"),
+            state_conn("gate_source", "pool", "src", ">=1"),
+            state_conn("gate_drain", "pool", "other_drain", ">=1"),
+        ]);
+        assert!(check_endpoints(&d).is_ok());
     }
 
     #[test]
