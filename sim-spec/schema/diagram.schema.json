@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/mattsp1290/opensim/main/sim-spec/schema/diagram.schema.json",
   "title": "sim-spec Milestone 1 diagram",
-  "description": "Minimal diagram contract for Milestone 1: 'pool', 'source', 'drain', single-input/single-output 'converter', and 'endCondition' nodes with resource connections, pool-to-endCondition state activators, integer/all/dice flow-rate labels, and comparison condition labels. Normative companion: docs/contract-m1.md. Surface is deliberately minimal; do not pre-author other node types, label forms, colors, or connection kinds.",
+  "description": "Minimal diagram contract for Milestone 1: 'pool', 'source', 'drain', single-input/single-output 'converter', and 'endCondition' nodes with resource connections, pool-to-source/drain/endCondition state activators, integer/all/dice flow-rate labels, and comparison condition labels. Normative companion: docs/contract-m1.md. Surface is deliberately minimal; do not pre-author other node types, label forms, colors, or connection kinds.",
   "type": "object",
   "required": ["version", "nodes", "connections"],
   "additionalProperties": false,
@@ -202,11 +202,11 @@
         "kind": { "const": "state" },
         "originId": {
           "type": "string",
-          "description": "Origin node id. This increment permits only pool-to-endCondition activators; referential checks enforce that endpoint pair."
+          "description": "Origin node id. This increment permits only pool origins for state activators targeting a source, drain, or endCondition; referential checks enforce those endpoint pairs."
         },
         "targetId": {
           "type": "string",
-          "description": "Target node id. This increment permits only endCondition targets; referential checks enforce that endpoint pair."
+          "description": "Target node id. This increment permits source, drain, and endCondition targets for state activators; referential checks enforce those endpoint pairs."
         },
         "label": { "$ref": "#/$defs/conditionLabel" }
       }
@@ -219,7 +219,7 @@
     "conditionLabel": {
       "type": "string",
       "pattern": "^(==|!=|>=|<=|>|<|=)?(0|[1-9][0-9]*)$",
-      "description": "Activator condition over the origin pool's committed value. A missing operator is equality; '=N' and '==N' are equivalent. Thresholds are non-negative integers with no leading zeros."
+      "description": "Activator condition over the origin pool's value. Source/drain activators compare the start-of-step snapshot; endCondition activators compare the committed value after recording. A missing operator is equality; '=N' and '==N' are equivalent. Thresholds are non-negative integers with no leading zeros."
     }
   }
 }

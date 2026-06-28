@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "activator pool to drain",
+  "nodes": [
+    { "id": "ctrl", "type": "pool", "resources": { "default": 0 } },
+    { "id": "tank", "type": "pool", "showInChart": true, "resources": { "default": 3 } },
+    { "id": "bleed", "type": "drain", "activationMode": "automatic" }
+  ],
+  "connections": [
+    { "id": "act", "kind": "state", "originId": "ctrl", "targetId": "bleed", "label": ">=1" },
+    { "id": "empty", "kind": "resource", "originId": "tank", "targetId": "bleed", "label": "1" }
+  ]
+}

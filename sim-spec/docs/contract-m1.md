@@ -24,13 +24,16 @@ connections and optional pool capacity with block/drain overflow. The Converter
 extension adds a single-input/single-output `converter` that pulls from one pool,
 carries an internal buffer, and produces to one pool in the same step. The End
 Condition extension adds pool-to-endCondition state activators that can terminate
-a quick run after the first satisfying committed step. Anything
+a quick run after the first satisfying committed step. The Activator extension
+also lets pool-to-source and pool-to-drain state activators gate whether those
+automatic nodes fire during a step. Anything
 beyond that slice (other node types, label forms other than integers/`"all"`/
 dice/comparison activators, colors beyond the implicit default, state
-connections other than pool-to-endCondition activators, `flowMode`,
-multi-input/output converters, converter charting, `"all"` on converter
-connections, or batch end-condition aggregation) is **out of scope** and must not
-be pre-authored.
+connections other than pool-to-source, pool-to-drain, and pool-to-endCondition
+activators, `flowMode`, multi-input/output converters, converter charting,
+`"all"` on converter connections, activator-gated converters or pools,
+registers, triggers, modifiers, or batch end-condition aggregation) is **out of
+scope** and must not be pre-authored.
 
 ---
 
@@ -78,16 +81,24 @@ its initial `resources` counts (= `resources["default"]`, see §3).
 1. Capture the **start-of-step snapshot** of every pool's held resources before
    any source push or drain pull is staged. All flow availability for this step is
    read from that snapshot, not from earlier movements staged in the same step.
-2. Every node whose `activationMode` is `"automatic"` fires. In M1 the
-   **`source`** and **`drain`** are automatic. `activationMode` is meaningful only
-   on those node types (see §3); a `pool` omits it and never fires.
-3. A firing **`source`** is **push-out only** with an **unlimited internal
+2. Identify every node whose `activationMode` is `"automatic"`. In M1 the
+   **`source`** and **`drain`** are automatic and may be activator-gated.
+   `activationMode` is meaningful only on those node types (see §3); a `pool`
+   omits it and never fires.
+3. Evaluate inbound state activators that target **`source`** or **`drain`**
+   nodes against the start-of-step snapshot. Each activator's origin must be a
+   pool, and its comparison condition reads that origin pool's snapshot value. A
+   source or drain with one or more activators fires this step iff **all** its
+   activators evaluate true; a source or drain with no activators fires
+   unconditionally. Inhibition only suppresses that node's firing for this step:
+   it stages no flow, changes no values directly, and consumes no PRNG.
+4. A firing **`source`** is **push-out only** with an **unlimited internal
    supply** — it never depletes and never stalls. For each of its outgoing
    `resource` connections, it emits exactly `r` units into the connection's
    target, where `r` is the connection's evaluated flow rate (the parsed
    `label`, see §3 and §4). In M1 each source output targets a pool, and `"all"`
    is not a valid source-to-pool label.
-4. A **pull connection** is pool-to-drain, pool-to-pool, or pool-to-converter.
+5. A **pull connection** is pool-to-drain, pool-to-pool, or pool-to-converter.
    It evaluates the connection's flow-rate label against the **origin pool's
    start-of-step snapshot**:
    - an integer label pulls `min(r, snapshot)` units, where `r` is the parsed
@@ -97,7 +108,7 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    A firing **`drain`** is pull-in only and destroys what it pulls. A pool-to-pool
    pull stages accepted units into the target pool and stages the corresponding
    loss from the origin pool.
-5. A **`converter`** is automatic and has exactly one pool input and one pool
+6. A **`converter`** is automatic and has exactly one pool input and one pool
    output. Let `q` be the evaluated input label and `p` the evaluated output
    label. The input `q` is both the per-step pull cap and the per-conversion
    requirement. The converter's integer buffer starts at `0` at the beginning of
@@ -108,7 +119,9 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    stages `conversions * p` inbound to the output pool in the same step; and
    commits `buffer = buffer_after - conversions * q`. Converter output obeys the
    target pool's capacity rule below. A converter has no chartable value series.
-6. A pool with no `capacity` accepts all inbound. A pool with `capacity` has
+7. Apply pool capacity/overflow and commit all staged source pushes and pulls
+   together. A pool with no `capacity` accepts all inbound. A pool with
+   `capacity` has
    start-of-step free space `capacity - snapshot` clamped at zero. Inbound to
    that pool accepts `min(requested, free)`. With `overflowAction: "block"` (and
    by default when `overflowAction` is omitted), excess is refused and remains in
@@ -116,11 +129,11 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    pool-to-pool pull, the origin loses the full requested amount while the target
    gains only the accepted amount. This means a full drain-overflow target can
    keep draining its origin to zero.
-7. Commit all staged source pushes and pulls together. A **`pool`**'s value at
-   step `t` equals its value at `t - 1` plus accepted inbound staged this step
-   minus outbound staged from that pool this step. Commit code must defensively
-   clamp at zero rather than allowing a negative pool value; with the snapshot
-   rules above, conforming M1 diagrams should not need that clamp.
+   A **`pool`**'s value at step `t` equals its value at `t - 1` plus accepted
+   inbound staged this step minus outbound staged from that pool this step.
+   Commit code must defensively clamp at zero rather than allowing a negative
+   pool value; with the snapshot rules above, conforming M1 diagrams should not
+   need that clamp.
 8. Record the committed value for every charted node. Then evaluate every
    `endCondition` activator against its origin pool's committed value. If any
    activator is true, the run halts immediately after recording step `t`.
@@ -146,6 +159,35 @@ Pool A receives `2` per step and Pool B receives `1` per step. End condition
 
 `poolA` series = **`[0, 2, 4, 6]`**; `poolB` series =
 **`[0, 1, 2, 3]`**; adapter output includes **`"endConditionId": "ecA"`**.
+
+### Worked instance — activator-gated source threshold
+
+Source `feeder` pushes `1` per step into pool `gauge`. A state activator
+`gauge >= 4` targets source `tap`, and `tap` pushes `1` per step into pool
+`out` only on steps where that activator passes. `run.steps = 8`.
+
+The activator is evaluated at step 3 against the start-of-step snapshot, before
+any same-step source push is staged. It is therefore false through step 4: step 4
+starts with `gauge == 3`, then commits to `4`, but `tap` remains inhibited for
+that step. The first `tap` fire is step 5, whose start snapshot has
+`gauge == 4`.
+
+| step | gauge snapshot | step-3 activator `gauge >= 4` | tap firing | gauge value | out value |
+|-----:|---------------:|-------------------------------|------------|------------:|----------:|
+| 0 | baseline | no check | no firing | 0 | 0 |
+| 1 | 0 | false | inhibited | 1 | 0 |
+| 2 | 1 | false | inhibited | 2 | 0 |
+| 3 | 2 | false | inhibited | 3 | 0 |
+| 4 | 3 | false | inhibited | 4 | 0 |
+| 5 | 4 | true | fires | 5 | 1 |
+| 6 | 5 | true | fires | 6 | 2 |
+| 7 | 6 | true | fires | 7 | 3 |
+| 8 | 7 | true | fires | 8 | 4 |
+
+`gauge` series = **`[0, 1, 2, 3, 4, 5, 6, 7, 8]`**; `out` series =
+**`[0, 0, 0, 0, 0, 1, 2, 3, 4]`**. This step-3 activator check is distinct from
+the step-8 end-condition check above, which reads committed values after
+recording and may halt the run.
 
 **Determinism.** M1 includes dice labels, so `run.seed` is behaviorally
 significant. A conforming adapter must produce byte-identical dice streams from
@@ -320,13 +362,13 @@ shape. Node and connection objects are held in two arrays under the fixed keys
 **Version decision for additive node/connection additions.** Drain nodes,
 pool-to-drain resource connections, the `"all"` flow-rate label, capacity
 fields, pool-to-pool pulls, dice labels, Multiple Run fixtures, converter nodes,
-endCondition nodes, and state activators are additive to the original
-source-to-pool contract: existing version-1 diagrams continue to validate and
-keep the same meaning. Schema, fixture, and adapter work therefore updates the
-version-1 contract rather than introducing parallel version-2 artifacts, and the
-schema continues to use `const: 1`. A future change must bump the version only
-when an existing valid diagram would be reinterpreted, rejected, or require
-migration.
+endCondition nodes, state end-condition activators, and state activators that
+gate source/drain firing are additive to the original source-to-pool contract:
+existing version-1 diagrams continue to validate and keep the same meaning.
+Schema, fixture, and adapter work therefore updates the version-1 contract rather
+than introducing parallel version-2 artifacts, and the schema continues to use
+`const: 1`. A future change must bump the version only when an existing valid
+diagram would be reinterpreted, rejected, or require migration.
 
 M1 does not define the other fields from `10`
 (`settings`/`position`/`flowMode` and any editor-only fields); the
@@ -434,14 +476,20 @@ connection, and initial resources must not exceed declared capacity.
 | `id` | yes | string | Unique connection id. |
 | `kind` | yes | `"state"` | State connections move no resources. |
 | `originId` | yes | string | Must reference a **`pool`** in this increment. |
-| `targetId` | yes | string | Must reference an **`endCondition`** node. |
-| `label` | yes | condition string | Activator condition over the origin pool's committed value. |
+| `targetId` | yes | string | Must reference a **`source`**, **`drain`**, or **`endCondition`** node. |
+| `label` | yes | condition string | Activator condition over the origin pool's value. |
 
-The only valid M1 state endpoint pair is **pool-to-endCondition**. The
-copy-pasteable condition label pattern is
+The valid M1 state endpoint pairs are **pool-to-source**, **pool-to-drain**, and
+**pool-to-endCondition**. State connections targeting sources or drains gate
+ordinary automatic firing at step 3 against the origin pool's start-of-step
+snapshot. Multiple activators into the same source or drain are conjunctive: all
+must pass for the node to fire that step. State connections targeting
+endConditions are checked separately at step 8 against the origin pool's
+committed value and may terminate a quick run.
+
+The copy-pasteable condition label pattern is
 `^(==|!=|>=|<=|>|<|=)?(0|[1-9][0-9]*)$`. A bare number and `=N` both mean
-`==N`. Thresholds are non-negative integers with no leading zeros. State
-connections do not gate ordinary node firing in this increment.
+`==N`. Thresholds are non-negative integers with no leading zeros.
 
 ### M1 topology cardinality
 
@@ -454,11 +502,12 @@ M1 accepts the following topology family:
 - zero or more `endCondition` nodes;
 - every `resource` connection is source-to-pool, pool-to-drain, pool-to-pool,
   pool-to-converter, or converter-to-pool;
-- every `state` connection is pool-to-endCondition;
-- every `source` has at least one outbound source-to-pool connection and no
-  inbound resource connections;
-- every `drain` has at least one inbound pool-to-drain connection and no outbound
-  resource connections;
+- every `state` connection is pool-to-source, pool-to-drain, or
+  pool-to-endCondition;
+- every `source` has at least one outbound source-to-pool connection, no inbound
+  resource connections, and zero or more inbound state activators;
+- every `drain` has at least one inbound pool-to-drain connection, no outbound
+  resource connections, and zero or more inbound state activators;
 - every `converter` has exactly one inbound pool-to-converter connection and
   exactly one outbound converter-to-pool connection;
 - every `endCondition` has exactly one inbound state activator and no other
@@ -596,7 +645,10 @@ then ascending `connection.id`, with both ids compared bytewise/
 lexicographically. This is one global order across endpoint categories: source
 pushes, drain pulls, and pool-to-pool pulls are not grouped separately for
 random draw purposes. A single label consumes its draws left-to-right (`2D6`
-draws twice). Fixed integer labels and `"all"` labels draw nothing.
+draws twice). Fixed integer labels and `"all"` labels draw nothing. An
+activator-inhibited source or drain skips its resource connections before label
+evaluation, so dice labels on inhibited connections consume no PRNG; the global
+draw order is the order of connections that actually fire.
 
 ### Worked instance — `D6` source
 
@@ -836,9 +888,11 @@ If any proposed M1 work would introduce another node type beyond `source`,
 `pool`, `drain`, `converter`, and `endCondition`; another flow-rate label form
 beyond non-negative integer strings, `"all"`, and dice; state labels beyond
 simple comparisons; multi-inbound capacity contention; additional colors; state
-connections beyond pool-to-endCondition activators; activators that gate ordinary
-node firing; non-dice random behavior; `endedBy`; or batch end-condition
-aggregation, it does **not** belong to M1 — drop it. The surface grows one small
-behavior slice at a time, in lockstep with the engine that implements it, so the
-conformance suite stays green and meaningful. Changes to anything pinned in this
-document require a deliberate edit plus a schema/behavior changelog entry.
+connections beyond pool-origin activators targeting sources, drains, or
+endConditions; activators that gate converters or pools; activator origins beyond
+pools; triggers, modifiers, or non-comparison state labels; non-dice random
+behavior; `endedBy`; or batch end-condition aggregation, it does **not** belong
+to M1 — drop it. The surface grows one small behavior slice at a time, in
+lockstep with the engine that implements it, so the conformance suite stays
+green and meaningful. Changes to anything pinned in this document require a
+deliberate edit plus a schema/behavior changelog entry.

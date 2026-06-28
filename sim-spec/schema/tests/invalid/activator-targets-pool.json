@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "activator targets pool",
+  "nodes": [
+    { "id": "ctrl", "type": "pool", "resources": { "default": 0 } },
+    { "id": "target", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+  ],
+  "connections": [
+    { "id": "act", "kind": "state", "originId": "ctrl", "targetId": "target", "label": ">=1" }
+  ]
+}

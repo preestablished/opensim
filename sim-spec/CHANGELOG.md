@@ -30,6 +30,28 @@ backward-compatible for existing diagrams, and note the bump in the entry.
 
 ---
 
+## [Activator increment] — 2026-06-28
+
+### Additive source/drain activator extension (`version: 1`)
+
+- **Behavior:** `state` connections from pools can now gate automatic source and
+  drain firing. Activators are evaluated before firing against the
+  start-of-step snapshot; multiple activators into one source or drain are
+  conjunctive. Inhibited nodes stage no flow and consume no PRNG.
+- **Connections/validation:** `validate` now accepts `pool → source` and
+  `pool → drain` state activators in addition to `pool → endCondition`, while
+  preserving the exactly-one inbound state activator rule for endCondition
+  nodes. Non-pool origins, unsupported targets, and invalid condition labels are
+  rejected.
+- **Schema:** description-only refresh for the existing `state` connection and
+  `conditionLabel` documentation. No structural or normative schema change;
+  `version: 1` is retained. Downstream byte-vendored schema copies must be
+  refreshed.
+- **Fixtures:** added source-threshold, drain-gate, and conjunction fixtures.
+- **Deferrals:** no activator-gated converters or pools, no register,
+  converter, or delay origins, no triggers, no modifiers, no ranges, and no new
+  label form.
+
 ## [End Condition increment] — 2026-06-27
 
 ### Additive end-condition/state activator extension (`version: 1`)

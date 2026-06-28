@@ -11,8 +11,9 @@
 //! 2. Referential endpoint checks (not expressible in JSON Schema): every
 //!    resource connection is source-to-pool, a pull (pool-to-drain,
 //!    pool-to-pool, or pool-to-converter), or converter-to-pool; every state
-//!    connection is a pool-to-endCondition activator; `"all"` is valid only on
-//!    drain and pool-to-pool pull connections.
+//!    connection is a pool-origin activator targeting a source, drain, or
+//!    endCondition; `"all"` is valid only on drain and pool-to-pool pull
+//!    connections.
 //! 3. Fixture self-consistency rules from `docs/fixture-format.md` (only when the
 //!    input is a fixture, not a bare diagram):
 //!    1. `expect.series` / `expect.batch.series` key-set equals the diagram's
@@ -247,7 +248,11 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                 "connection {}: endpoint pair '{} -> {}' is not supported in M1",
                 c.id, c.origin_id, c.target_id
             )),
-            ("state", Some(Node::Pool(_)), Some(Node::EndCondition(_))) => {
+            (
+                "state",
+                Some(Node::Pool(_)),
+                Some(Node::Source(_) | Node::Drain(_) | Node::EndCondition(_)),
+            ) => {
                 if !is_condition_label(&c.label) {
                     out.push(format!(
                         "connection {}: state label '{}' is not a valid condition",
@@ -256,7 +261,7 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                 }
             }
             ("state", Some(_), Some(_)) => out.push(format!(
-                "connection {}: state connections are limited to pool -> endCondition activators",
+                "connection {}: state connections are limited to pool -> source, pool -> drain, or pool -> endCondition activators",
                 c.id
             )),
             (kind, Some(_), Some(_)) => out.push(format!(
@@ -1217,6 +1222,108 @@ mod tests {
           ]
         }"#;
         assert_valid(diagram);
+    }
+
+    #[test]
+    fn pool_to_source_activator_is_valid() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "ctrl", "type": "pool", "resources": { "default": 0 } },
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "out", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "act", "kind": "state", "originId": "ctrl", "targetId": "src", "label": ">=1" },
+            { "id": "fill", "kind": "resource", "originId": "src", "targetId": "out", "label": "1" }
+          ]
+        }"#;
+        assert_valid(diagram);
+    }
+
+    #[test]
+    fn pool_to_drain_activator_is_valid() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "ctrl", "type": "pool", "resources": { "default": 0 } },
+            { "id": "tank", "type": "pool", "showInChart": true, "resources": { "default": 3 } },
+            { "id": "drain", "type": "drain", "activationMode": "automatic" }
+          ],
+          "connections": [
+            { "id": "act", "kind": "state", "originId": "ctrl", "targetId": "drain", "label": ">=1" },
+            { "id": "empty", "kind": "resource", "originId": "tank", "targetId": "drain", "label": "1" }
+          ]
+        }"#;
+        assert_valid(diagram);
+    }
+
+    #[test]
+    fn multiple_activators_into_one_source_are_valid() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "a", "type": "pool", "resources": { "default": 0 } },
+            { "id": "b", "type": "pool", "resources": { "default": 0 } },
+            { "id": "tap", "type": "source", "activationMode": "automatic" },
+            { "id": "out", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "act_a", "kind": "state", "originId": "a", "targetId": "tap", "label": ">=1" },
+            { "id": "act_b", "kind": "state", "originId": "b", "targetId": "tap", "label": ">=2" },
+            { "id": "fill", "kind": "resource", "originId": "tap", "targetId": "out", "label": "1" }
+          ]
+        }"#;
+        assert_valid(diagram);
+    }
+
+    #[test]
+    fn activator_origin_must_be_pool() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "gate", "type": "source", "activationMode": "automatic" },
+            { "id": "tap", "type": "source", "activationMode": "automatic" },
+            { "id": "out", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "act", "kind": "state", "originId": "gate", "targetId": "tap", "label": ">=1" },
+            { "id": "fill", "kind": "resource", "originId": "tap", "targetId": "out", "label": "1" }
+          ]
+        }"#;
+        assert_violates(diagram, "state connections are limited");
+    }
+
+    #[test]
+    fn activator_target_must_be_source_drain_or_end_condition() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "ctrl", "type": "pool", "resources": { "default": 0 } },
+            { "id": "target", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "act", "kind": "state", "originId": "ctrl", "targetId": "target", "label": ">=1" }
+          ]
+        }"#;
+        assert_violates(diagram, "state connections are limited");
+    }
+
+    #[test]
+    fn state_label_must_be_condition_for_activators() {
+        let diagram = r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "ctrl", "type": "pool", "resources": { "default": 0 } },
+            { "id": "tap", "type": "source", "activationMode": "automatic" },
+            { "id": "out", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "act", "kind": "state", "originId": "ctrl", "targetId": "tap", "label": "1..3" },
+            { "id": "fill", "kind": "resource", "originId": "tap", "targetId": "out", "label": "1" }
+          ]
+        }"#;
+        assert_violates(diagram, "schema");
     }
 
     #[test]

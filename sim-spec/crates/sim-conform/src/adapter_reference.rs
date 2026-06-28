@@ -22,7 +22,7 @@
 // is only exercised by tests.
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::adapter::{Adapter, AdapterError, AdapterInput, AdapterOutput};
 use crate::fixture::{Diagram, Node};
@@ -85,12 +85,14 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
             .cmp(b.origin_id.as_bytes())
             .then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
     });
+    let node_activators = collect_node_activators(diagram)?;
     let end_conditions = collect_end_conditions(diagram)?;
     let mut rng = SplitMix64::new(seed);
     let mut end_condition_id = None;
 
     for _step in 0..steps {
         let snapshot = value.clone();
+        let inhibited = inhibited_nodes(&node_activators, &snapshot);
         let mut inbound: BTreeMap<&str, i64> = BTreeMap::new();
         let mut outbound: BTreeMap<&str, i64> = BTreeMap::new();
         let mut converter_inputs: BTreeMap<&str, ConverterInput<'_>> = BTreeMap::new();
@@ -102,6 +104,9 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
 
             match (origin, target) {
                 (Some(origin), Some(Node::Pool(_))) if is_automatic_source(origin) => {
+                    if inhibited.contains(conn.origin_id.as_str()) {
+                        continue;
+                    }
                     let rate = evaluate_push_rate(&conn.label, diagram.default_die, &mut rng)?;
                     if snapshot.contains_key(conn.target_id.as_str()) {
                         let accepted =
@@ -111,6 +116,9 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
                     }
                 }
                 (Some(Node::Pool(_)), Some(target)) if is_automatic_drain(target) => {
+                    if inhibited.contains(conn.target_id.as_str()) {
+                        continue;
+                    }
                     if let Some(available) = snapshot.get(conn.origin_id.as_str()).copied() {
                         let rate = evaluate_pull_rate(&conn.label, diagram.default_die, &mut rng)?;
                         let pulled = requested_pull(rate, available);
@@ -237,6 +245,56 @@ struct EndConditionActivator {
     node_id: String,
     origin_pool: String,
     condition: Condition,
+}
+
+#[derive(Clone)]
+struct NodeActivator {
+    target_node: String,
+    origin_pool: String,
+    condition: Condition,
+}
+
+fn collect_node_activators(diagram: &Diagram) -> Result<Vec<NodeActivator>, AdapterError> {
+    let mut activators = Vec::new();
+    for conn in diagram.connections.iter().filter(|c| c.kind == "state") {
+        let target = diagram.nodes.iter().find(|n| n.id() == conn.target_id);
+        if !matches!(target, Some(Node::Source(_)) | Some(Node::Drain(_))) {
+            continue;
+        }
+        activators.push(NodeActivator {
+            target_node: conn.target_id.clone(),
+            origin_pool: conn.origin_id.clone(),
+            condition: parse_condition(&conn.label)?,
+        });
+    }
+    activators.sort_by(|a, b| {
+        a.target_node
+            .cmp(&b.target_node)
+            .then_with(|| a.origin_pool.cmp(&b.origin_pool))
+    });
+    Ok(activators)
+}
+
+fn inhibited_nodes(
+    activators: &[NodeActivator],
+    snapshot: &BTreeMap<&str, i64>,
+) -> BTreeSet<String> {
+    let mut by_target: BTreeMap<&str, bool> = BTreeMap::new();
+    for activator in activators {
+        let value = snapshot
+            .get(activator.origin_pool.as_str())
+            .copied()
+            .unwrap_or(0);
+        let passes = activator.condition.evaluate(value);
+        by_target
+            .entry(activator.target_node.as_str())
+            .and_modify(|all_pass| *all_pass = *all_pass && passes)
+            .or_insert(passes);
+    }
+    by_target
+        .into_iter()
+        .filter_map(|(target, passes)| (!passes).then(|| target.to_string()))
+        .collect()
 }
 
 fn collect_end_conditions(diagram: &Diagram) -> Result<Vec<EndConditionActivator>, AdapterError> {
@@ -995,6 +1053,95 @@ mod tests {
             .unwrap();
         assert_eq!(out.series["raw"], vec![0, 2, 4, 6]);
         assert_eq!(out.series["product"], vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn activator_gates_source_from_start_snapshot() {
+        let diagram = serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "feeder", "type": "source", "activationMode": "automatic" },
+                { "id": "gauge", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+                { "id": "tap", "type": "source", "activationMode": "automatic" },
+                { "id": "out", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+            ],
+            "connections": [
+                { "id": "feeder_gauge", "kind": "resource", "originId": "feeder", "targetId": "gauge", "label": "1" },
+                { "id": "gauge_tap", "kind": "state", "originId": "gauge", "targetId": "tap", "label": ">=4" },
+                { "id": "tap_out", "kind": "resource", "originId": "tap", "targetId": "out", "label": "1" }
+            ]
+        });
+        let out = ReferenceAdapter.run(&input(diagram, 8)).unwrap();
+        assert_eq!(out.series["gauge"], vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(out.series["out"], vec![0, 0, 0, 0, 0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn activator_gates_drain_from_start_snapshot() {
+        let diagram = serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "src", "type": "source", "activationMode": "automatic" },
+                { "id": "tank", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+                { "id": "ctrlSrc", "type": "source", "activationMode": "automatic" },
+                { "id": "ctrl", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+                { "id": "bleed", "type": "drain", "activationMode": "automatic" }
+            ],
+            "connections": [
+                { "id": "fill_tank", "kind": "resource", "originId": "src", "targetId": "tank", "label": "2" },
+                { "id": "fill_ctrl", "kind": "resource", "originId": "ctrlSrc", "targetId": "ctrl", "label": "1" },
+                { "id": "gate_bleed", "kind": "state", "originId": "ctrl", "targetId": "bleed", "label": ">=3" },
+                { "id": "empty", "kind": "resource", "originId": "tank", "targetId": "bleed", "label": "1" }
+            ]
+        });
+        let out = ReferenceAdapter.run(&input(diagram, 5)).unwrap();
+        assert_eq!(out.series["ctrl"], vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(out.series["tank"], vec![0, 2, 4, 6, 7, 8]);
+    }
+
+    #[test]
+    fn multiple_activators_are_conjunctive() {
+        let diagram = serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "aSrc", "type": "source", "activationMode": "automatic" },
+                { "id": "a", "type": "pool", "resources": { "default": 0 } },
+                { "id": "bSrc", "type": "source", "activationMode": "automatic" },
+                { "id": "b", "type": "pool", "resources": { "default": 0 } },
+                { "id": "tap", "type": "source", "activationMode": "automatic" },
+                { "id": "out", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+            ],
+            "connections": [
+                { "id": "fill_a", "kind": "resource", "originId": "aSrc", "targetId": "a", "label": "1" },
+                { "id": "fill_b", "kind": "resource", "originId": "bSrc", "targetId": "b", "label": "1" },
+                { "id": "gate_a", "kind": "state", "originId": "a", "targetId": "tap", "label": ">=2" },
+                { "id": "gate_b", "kind": "state", "originId": "b", "targetId": "tap", "label": ">=4" },
+                { "id": "tap_out", "kind": "resource", "originId": "tap", "targetId": "out", "label": "1" }
+            ]
+        });
+        let out = ReferenceAdapter.run(&input(diagram, 6)).unwrap();
+        assert_eq!(out.series["out"], vec![0, 0, 0, 0, 0, 1, 2]);
+    }
+
+    #[test]
+    fn inhibited_dice_source_draws_nothing() {
+        let diagram = serde_json::json!({
+            "version": 1,
+            "defaultDie": 6,
+            "nodes": [
+                { "id": "ctrl", "type": "pool", "resources": { "default": 0 } },
+                { "id": "gated", "type": "source", "activationMode": "automatic" },
+                { "id": "active", "type": "source", "activationMode": "automatic" },
+                { "id": "out", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+            ],
+            "connections": [
+                { "id": "gate", "kind": "state", "originId": "ctrl", "targetId": "gated", "label": ">=1" },
+                { "id": "a_gated", "kind": "resource", "originId": "gated", "targetId": "out", "label": "D" },
+                { "id": "z_active", "kind": "resource", "originId": "active", "targetId": "out", "label": "D" }
+            ]
+        });
+        let out = ReferenceAdapter.run(&input(diagram, 3)).unwrap();
+        assert_eq!(out.series["out"], vec![0, 2, 3, 5]);
     }
 
     #[test]

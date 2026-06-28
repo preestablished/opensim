@@ -1,0 +1,28 @@
+{
+  "name": "activator drain gate",
+  "description": "A pool activator gates an automatic drain, so the drain starts pulling only after the control pool's start-of-step snapshot reaches the threshold.",
+  "diagram": {
+    "version": 1,
+    "name": "activator drain gate",
+    "nodes": [
+      { "id": "src", "type": "source", "label": "Fill", "activationMode": "automatic" },
+      { "id": "tank", "type": "pool", "label": "Tank", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "ctrlSrc", "type": "source", "label": "Control fill", "activationMode": "automatic" },
+      { "id": "ctrl", "type": "pool", "label": "Control", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "bleed", "type": "drain", "label": "Bleed", "activationMode": "automatic" }
+    ],
+    "connections": [
+      { "id": "fill_tank", "kind": "resource", "originId": "src", "targetId": "tank", "label": "2" },
+      { "id": "fill_ctrl", "kind": "resource", "originId": "ctrlSrc", "targetId": "ctrl", "label": "1" },
+      { "id": "gate_bleed", "kind": "state", "originId": "ctrl", "targetId": "bleed", "label": ">=3" },
+      { "id": "empty", "kind": "resource", "originId": "tank", "targetId": "bleed", "label": "1" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 5 },
+  "expect": {
+    "series": {
+      "tank": [0, 2, 4, 6, 7, 8],
+      "ctrl": [0, 1, 2, 3, 4, 5]
+    }
+  }
+}

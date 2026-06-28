@@ -1,0 +1,25 @@
+{
+  "name": "activator conjunction",
+  "description": "Two pool activators into one source are conjunctive; the source fires only when both start-of-step snapshot conditions pass.",
+  "diagram": {
+    "version": 1,
+    "name": "activator conjunction",
+    "nodes": [
+      { "id": "aSrc", "type": "source", "label": "A fill", "activationMode": "automatic" },
+      { "id": "a", "type": "pool", "label": "A", "resources": { "default": 0 } },
+      { "id": "bSrc", "type": "source", "label": "B fill", "activationMode": "automatic" },
+      { "id": "b", "type": "pool", "label": "B", "resources": { "default": 0 } },
+      { "id": "tap", "type": "source", "label": "Tap", "activationMode": "automatic" },
+      { "id": "out", "type": "pool", "label": "Output", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "fill_a", "kind": "resource", "originId": "aSrc", "targetId": "a", "label": "1" },
+      { "id": "fill_b", "kind": "resource", "originId": "bSrc", "targetId": "b", "label": "1" },
+      { "id": "gate_a", "kind": "state", "originId": "a", "targetId": "tap", "label": ">=2" },
+      { "id": "gate_b", "kind": "state", "originId": "b", "targetId": "tap", "label": ">=4" },
+      { "id": "tap_out", "kind": "resource", "originId": "tap", "targetId": "out", "label": "1" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 6 },
+  "expect": { "series": { "out": [0, 0, 0, 0, 0, 1, 2] } }
+}

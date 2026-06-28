@@ -122,9 +122,11 @@ Expected output rules:
    diagram contains an `endCondition`, a series may be shorter: it has `k + 1`
    entries when the run terminates after recording step `k <= N`. `validate`
    accepts lengths `1..=N+1` for such quick fixtures because it does not
-   simulate. In multiple mode, each matrix has exactly `run.iterations` rows, and
-   each `expect.batch.stats.<node>` object carries all six arrays: `min`, `max`,
-   `sum`, `mean`, `median`, and `std`.
+   simulate. Activators that gate source/drain firing add no output field and do
+   not change this length rule; when no end condition halts the run, activator
+   fixtures still use exactly `N + 1` entries. In multiple mode, each matrix has
+   exactly `run.iterations` rows, and each `expect.batch.stats.<node>` object
+   carries all six arrays: `min`, `max`, `sum`, `mean`, `median`, and `std`.
 
 2a. **`expect.endConditionId`, when present, names an existing `endCondition`
    node and is allowed only in quick mode.** A quick fixture that reaches the
