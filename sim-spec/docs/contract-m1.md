@@ -26,14 +26,16 @@ carries an internal buffer, and produces to one pool in the same step. The End
 Condition extension adds pool-to-endCondition state activators that can terminate
 a quick run after the first satisfying committed step. The Activator extension
 also lets pool-to-source and pool-to-drain state activators gate whether those
-automatic nodes fire during a step. Anything
-beyond that slice (other node types, label forms other than integers/`"all"`/
-dice/comparison activators, colors beyond the implicit default, state
-connections other than pool-to-source, pool-to-drain, and pool-to-endCondition
-activators, `flowMode`, multi-input/output converters, converter charting,
-`"all"` on converter connections, activator-gated converters or pools,
-registers, triggers, modifiers, or batch end-condition aggregation) is **out of
-scope** and must not be pre-authored.
+automatic nodes fire during a step. The Modifier extension adds pool-origin
+state modifiers: label modifiers target fixed-integer resource connection rates,
+and node modifiers target pool values. Anything beyond that slice (other node
+types, label forms other than integers/`"all"`/dice/comparison activators/signed
+modifiers, colors beyond the implicit default, state connections other than
+pool-to-source/pool-to-drain/pool-to-endCondition activators plus pool-origin
+label and node modifiers, `flowMode`, multi-input/output converters, converter
+charting, `"all"` on converter connections, activator-gated converters or pools,
+registers, triggers, or batch end-condition aggregation) is **out of scope** and
+must not be pre-authored.
 
 ---
 
@@ -134,7 +136,27 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    Commit code must defensively clamp at zero rather than allowing a negative
    pool value; with the snapshot rules above, conforming M1 diagrams should not
    need that clamp.
-8. Record the committed value for every charted node. Then evaluate every
+8. Compute modifier effects from this step's resource-committed values. For a
+   modifier whose origin pool is `S`, define
+   `deltaS(t) = committed_value(end of step t) - snapshot_value(start of step t)`.
+   A **label modifier** is a `state` connection from a pool to a resource
+   connection id. Its label is an integer modifier `+`, `-`, `+x`, or `-x`.
+   The target resource connection has an evolving signed integer rate `L`,
+   initialized from that connection's fixed non-negative integer label. After
+   step `t`, update `L = L + sum(M * deltaS(t))`; the updated value is used as
+   the flow rate on the next step. When used as a flow rate, negative `L` is
+   floored at `0`, but the signed `L` value is retained so it can recover. A
+   **node modifier** is a `state` connection from a pool to a pool. Its label is
+   an integer modifier or one of the anchored fractional forms. Apply
+   `N = N + sum(M * deltaS(t))` to the target pool after the resource commit and
+   before recording, clamped at `0`, so `series[t]` includes the modifier delta
+   and the first possible modifier contribution appears at `series[1]`. Modifiers
+   consume no PRNG. To avoid classification ambiguity for label-modifier
+   targets, any diagram containing a modifier must have disjoint node ids and
+   connection ids; a modifier target resolves to a resource connection only when
+   no node has that id. Modifier chaining is out of scope: a modifier origin pool
+   must not itself be the target of a node modifier.
+9. Record the committed value for every charted node. Then evaluate every
    `endCondition` activator against its origin pool's committed value. If any
    activator is true, the run halts immediately after recording step `t`.
    Multiple same-step fires are resolved by reporting the lexicographically
@@ -188,6 +210,44 @@ that step. The first `tap` fire is step 5, whose start snapshot has
 **`[0, 0, 0, 0, 0, 1, 2, 3, 4]`**. This step-3 activator check is distinct from
 the step-8 end-condition check above, which reads committed values after
 recording and may halt the run.
+
+### Worked instance — label modifier engine of growth
+
+Source `src` pushes through resource connection `grow` into pool `p`. `grow`
+starts with fixed label `1`. State connection `fb` is a label modifier
+`p -> grow` with label `+1`; it updates `grow`'s evolving rate from `p`'s
+per-step change. `run.steps = 6`.
+
+| step | rate used by `grow` | `p` snapshot | resource-committed `p` | `deltaS` | next rate | recorded `p` |
+|-----:|---------------------:|-------------:|-----------------------:|---------:|----------:|-------------:|
+| 0 | baseline | 0 | 0 | none | 1 | 0 |
+| 1 | 1 | 0 | 1 | 1 | 2 | 1 |
+| 2 | 2 | 1 | 3 | 2 | 4 | 3 |
+| 3 | 4 | 3 | 7 | 4 | 8 | 7 |
+| 4 | 8 | 7 | 15 | 8 | 16 | 15 |
+| 5 | 16 | 15 | 31 | 16 | 32 | 31 |
+| 6 | 32 | 31 | 63 | 32 | 64 | 63 |
+
+`p` series = **`[0, 1, 3, 7, 15, 31, 63]`**.
+
+### Worked instance — anchored fractional node modifiers
+
+Source `feed` pushes `1` per step into origin pool `o`, which starts at `7`.
+State modifier `m_dec` is `o -> dec` with label `-2/4`; state modifier
+`m_same` is `o -> same` with label `+1/3`. The authoritative fractional anchors
+are raw, unreduced triples: for `deltaS = 1`, `-2/4` applies `-2`, while `+1/3`
+applies `0`; for `deltaS = 0`, any fractional modifier applies `0`.
+
+| step | `o` snapshot | resource-committed `o` | `deltaS` | `dec` modifier | `same` modifier | recorded `o` | recorded `dec` | recorded `same` |
+|-----:|-------------:|-----------------------:|---------:|---------------:|----------------:|-------------:|---------------:|----------------:|
+| 0 | baseline | 7 | none | none | none | 7 | 8 | 5 |
+| 1 | 7 | 8 | 1 | -2 | 0 | 8 | 6 | 5 |
+| 2 | 8 | 9 | 1 | -2 | 0 | 9 | 4 | 5 |
+| 3 | 9 | 10 | 1 | -2 | 0 | 10 | 2 | 5 |
+| 4 | 10 | 11 | 1 | -2 | 0 | 11 | 0 | 5 |
+
+`o` series = **`[7, 8, 9, 10, 11]`**; `dec` series =
+**`[8, 6, 4, 2, 0]`**; `same` series = **`[5, 5, 5, 5, 5]`**.
 
 **Determinism.** M1 includes dice labels, so `run.seed` is behaviorally
 significant. A conforming adapter must produce byte-identical dice streams from
@@ -476,20 +536,35 @@ connection, and initial resources must not exceed declared capacity.
 | `id` | yes | string | Unique connection id. |
 | `kind` | yes | `"state"` | State connections move no resources. |
 | `originId` | yes | string | Must reference a **`pool`** in this increment. |
-| `targetId` | yes | string | Must reference a **`source`**, **`drain`**, or **`endCondition`** node. |
-| `label` | yes | condition string | Activator condition over the origin pool's value. |
+| `targetId` | yes | string | Must reference a **`source`**, **`drain`**, or **`endCondition`** node for an activator; a **`pool`** node for a node modifier; or a **resource connection id** for a label modifier. |
+| `label` | yes | condition or modifier string | Activator condition over the origin pool's value, or signed modifier magnitude. |
 
-The valid M1 state endpoint pairs are **pool-to-source**, **pool-to-drain**, and
-**pool-to-endCondition**. State connections targeting sources or drains gate
-ordinary automatic firing at step 3 against the origin pool's start-of-step
-snapshot. Multiple activators into the same source or drain are conjunctive: all
-must pass for the node to fire that step. State connections targeting
-endConditions are checked separately at step 8 against the origin pool's
-committed value and may terminate a quick run.
+The valid M1 state endpoint pairs are **pool-to-source**, **pool-to-drain**,
+**pool-to-endCondition**, **pool-to-pool node modifier**, and
+**pool-to-resource-connection label modifier**. State connections targeting
+sources or drains gate ordinary automatic firing at step 3 against the origin
+pool's start-of-step snapshot. Multiple activators into the same source or drain
+are conjunctive: all must pass for the node to fire that step. State connections
+targeting endConditions are checked separately after recording against the origin
+pool's committed value and may terminate a quick run. State connections
+targeting pools modify that pool's value from the origin pool's `deltaS`; state
+connections targeting resource connection ids modify that connection's evolving
+fixed rate for the next step.
 
 The copy-pasteable condition label pattern is
 `^(==|!=|>=|<=|>|<|=)?(0|[1-9][0-9]*)$`. A bare number and `=N` both mean
 `==N`. Thresholds are non-negative integers with no leading zeros.
+
+The copy-pasteable modifier label pattern is
+`^[+-]((0|[1-9][0-9]*)(/[1-9][0-9]*)?)?$`. Bare `+` and `-` mean `+1` and `-1`.
+Integer modifier labels are valid for node and label modifiers. Fractional
+modifier labels are valid only for node modifiers, with the anchored fractional
+application documented in `docs/DEVIATIONS.md`.
+
+When a diagram contains any modifier state connection, node ids and connection
+ids must be disjoint. A modifier `targetId` resolves to a resource connection id
+only when no node has that id; this keeps label-modifier and node-modifier
+classification identical across implementations.
 
 ### M1 topology cardinality
 
@@ -502,8 +577,8 @@ M1 accepts the following topology family:
 - zero or more `endCondition` nodes;
 - every `resource` connection is source-to-pool, pool-to-drain, pool-to-pool,
   pool-to-converter, or converter-to-pool;
-- every `state` connection is pool-to-source, pool-to-drain, or
-  pool-to-endCondition;
+- every `state` connection is pool-to-source, pool-to-drain, pool-to-endCondition,
+  pool-to-pool node modifier, or pool-to-resource-connection label modifier;
 - every `source` has at least one outbound source-to-pool connection, no inbound
   resource connections, and zero or more inbound state activators;
 - every `drain` has at least one inbound pool-to-drain connection, no outbound
@@ -887,12 +962,15 @@ fixtures.
 If any proposed M1 work would introduce another node type beyond `source`,
 `pool`, `drain`, `converter`, and `endCondition`; another flow-rate label form
 beyond non-negative integer strings, `"all"`, and dice; state labels beyond
-simple comparisons; multi-inbound capacity contention; additional colors; state
-connections beyond pool-origin activators targeting sources, drains, or
-endConditions; activators that gate converters or pools; activator origins beyond
-pools; triggers, modifiers, or non-comparison state labels; non-dice random
-behavior; `endedBy`; or batch end-condition aggregation, it does **not** belong
-to M1 — drop it. The surface grows one small behavior slice at a time, in
-lockstep with the engine that implements it, so the conformance suite stays
-green and meaningful. Changes to anything pinned in this document require a
-deliberate edit plus a schema/behavior changelog entry.
+comparisons and the admitted signed modifier labels; multi-inbound capacity
+contention; additional colors; state connections beyond pool-origin activators
+targeting sources, drains, or endConditions and pool-origin label/node
+modifiers; activators that gate converters or pools; activator origins beyond
+pools; triggers (`*`/`!`); interval (`+xi`) or percentage (`+x%`) modifiers;
+decimal modifiers such as `-0.3`; modifiers on dice or `"all"` rates;
+negative-value pool semantics; modifier chaining; non-pool modifier origins;
+non-dice random behavior; `endedBy`; or batch end-condition aggregation, it does
+**not** belong to M1 — drop it. The surface grows one small behavior slice at a
+time, in lockstep with the engine that implements it, so the conformance suite
+stays green and meaningful. Changes to anything pinned in this document require
+a deliberate edit plus a schema/behavior changelog entry.

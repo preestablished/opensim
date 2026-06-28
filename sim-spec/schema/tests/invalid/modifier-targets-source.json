@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "modifier targets source",
+  "nodes": [
+    { "id": "ctrl", "type": "pool", "resources": { "default": 0 } },
+    { "id": "tap", "type": "source", "activationMode": "automatic" }
+  ],
+  "connections": [
+    { "id": "bad", "kind": "state", "originId": "ctrl", "targetId": "tap", "label": "+1" }
+  ]
+}

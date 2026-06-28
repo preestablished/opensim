@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "label modifier targets dice",
+  "defaultDie": 6,
+  "nodes": [
+    { "id": "src", "type": "source", "activationMode": "automatic" },
+    { "id": "p", "type": "pool", "resources": { "default": 0 } }
+  ],
+  "connections": [
+    { "id": "dice_feed", "kind": "resource", "originId": "src", "targetId": "p", "label": "D" },
+    { "id": "bad", "kind": "state", "originId": "p", "targetId": "dice_feed", "label": "+1" }
+  ]
+}

@@ -30,6 +30,32 @@ backward-compatible for existing diagrams, and note the bump in the entry.
 
 ---
 
+## [Modifier increment] — 2026-06-28
+
+### Additive label and node modifier extension (`version: 1`)
+
+- **Behavior:** `state` connections from pools can now act as modifiers. Label
+  modifiers target fixed-integer resource connection ids and update an evolving
+  signed rate from the origin pool's per-step `deltaS`; the updated rate is used
+  on the next step and is floored at `0` only when used as flow. Node modifiers
+  target pool nodes and apply their deltas after the resource commit and before
+  recording, clamped at `0`.
+- **Schema:** added the structural `modifierLabel` form and widened
+  `stateConnection.label` to `conditionLabel | modifierLabel`. `version: 1` is
+  retained. Downstream byte-vendored schema copies, especially `sim-engine`, must
+  be refreshed for this increment.
+- **Connections/validation:** accepted endpoint pairings are now condition-label
+  activators (`pool -> source/drain/endCondition`), integer label modifiers
+  (`pool -> fixed-integer resource connection id`), and node modifiers
+  (`pool -> pool`). Validator rejects endpoint/label mismatches, non-pool
+  modifier origins, modifiers on dice/`all` rates, modifier chaining, converter
+  targets, and node/connection id collisions in modifier diagrams.
+- **Fixtures:** added `engine-of-growth`, `node-modifier-integer`, and the
+  anchored `node-modifier-fractional` fixture.
+- **Deferrals:** triggers, interval/percentage/decimal modifiers, modifiers on
+  dice or `"all"` rates, non-pool modifier origins, modifier chaining, and the
+  negative-value pool regime remain out of scope.
+
 ## [Activator increment] — 2026-06-28
 
 ### Additive source/drain activator extension (`version: 1`)

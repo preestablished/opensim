@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "node modifier",
+  "nodes": [
+    { "id": "src", "type": "source", "activationMode": "automatic" },
+    { "id": "origin", "type": "pool", "resources": { "default": 0 } },
+    { "id": "target", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+  ],
+  "connections": [
+    { "id": "feed_origin", "kind": "resource", "originId": "src", "targetId": "origin", "label": "1" },
+    { "id": "mod_target", "kind": "state", "originId": "origin", "targetId": "target", "label": "+2" }
+  ]
+}

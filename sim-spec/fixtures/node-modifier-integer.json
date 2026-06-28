@@ -1,0 +1,19 @@
+{
+  "name": "node modifier integer",
+  "description": "An integer node modifier derives an accumulator from an origin pool's per-step change.",
+  "diagram": {
+    "version": 1,
+    "name": "node modifier integer",
+    "nodes": [
+      { "id": "feed", "type": "source", "activationMode": "automatic" },
+      { "id": "o2", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "acc", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "feed_o2", "kind": "resource", "originId": "feed", "targetId": "o2", "label": "1" },
+      { "id": "m_acc", "kind": "state", "originId": "o2", "targetId": "acc", "label": "+2" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 3 },
+  "expect": { "series": { "o2": [0, 1, 2, 3], "acc": [0, 2, 4, 6] } }
+}

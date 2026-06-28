@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "modifier id collision",
+  "nodes": [
+    { "id": "src", "type": "source", "activationMode": "automatic" },
+    { "id": "p", "type": "pool", "resources": { "default": 0 } },
+    { "id": "grow", "type": "pool", "resources": { "default": 0 } }
+  ],
+  "connections": [
+    { "id": "grow", "kind": "resource", "originId": "src", "targetId": "p", "label": "1" },
+    { "id": "bad", "kind": "state", "originId": "p", "targetId": "grow", "label": "+1" }
+  ]
+}

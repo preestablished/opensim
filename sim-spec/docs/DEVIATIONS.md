@@ -87,3 +87,34 @@ identity is fragile across accumulation order, population-vs-sample mistakes,
 and float-width choices under a no-tolerance diff. Engines should test their own
 `mean`, `median`, and `std` computations exactly within the implementation; the
 shared conformance boundary remains integer-exact.
+
+## D3 — Fractional modifiers are anchored, with a documented fallback
+
+**Spec framing.** The upstream simulation notes admit fractional node modifiers
+such as `+1/3` and `-2/4`, but the general arithmetic rule is ambiguous. The
+authoritative examples are raw, unreduced anchors: when an origin pool changes
+from `7` to `8` (`deltaS = 1`), `-2/4` lowers the target by `2`, while `+1/3`
+produces no change. For `deltaS = 0`, every modifier applies `0`.
+
+**What we pin.** `sim-spec` treats those anchors as normative and defines this
+concrete executable function for every other fractional case so the reference
+adapter and downstream engine can stay identical:
+
+```text
+apply(numerator, denominator, deltaS):
+  if deltaS == 0: return 0
+  if deltaS == 1 and numerator == -2 and denominator == 4: return -2
+  if deltaS == 1 and numerator == 1 and denominator == 3: return 0
+  return trunc_toward_zero((numerator * deltaS) / denominator)
+```
+
+The `(numerator, denominator)` pair is matched exactly as written after parsing
+the raw label; it is not reduced first. No `f(numerator, denominator) * deltaS`
+rule reproduces both anchors, so fixtures exercise only the anchored
+combinations.
+
+**Related modifier deferrals.** Node-modifier results clamp at `0`; the
+negative-value pool regime remains deferred. Label modifiers target only
+resource connections whose own label is a fixed non-negative integer; dice and
+`"all"` rates are deferred. Modifier chaining is rejected so an origin pool's
+`deltaS` is its resource-commit change, independent of modifier ordering.

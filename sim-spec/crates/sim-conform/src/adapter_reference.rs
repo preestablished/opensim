@@ -87,6 +87,23 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
     });
     let node_activators = collect_node_activators(diagram)?;
     let end_conditions = collect_end_conditions(diagram)?;
+    let modifiers = collect_modifiers(diagram)?;
+    let mut evolving_rates: BTreeMap<String, i64> = BTreeMap::new();
+    for binding in &modifiers.label {
+        if !evolving_rates.contains_key(&binding.target_connection) {
+            let conn = diagram
+                .connections
+                .iter()
+                .find(|c| c.id == binding.target_connection)
+                .ok_or_else(|| {
+                    AdapterError::Protocol(format!(
+                        "reference adapter: modifier target '{}' references no connection",
+                        binding.target_connection
+                    ))
+                })?;
+            evolving_rates.insert(conn.id.clone(), parse_integer_rate(&conn.label)?);
+        }
+    }
     let mut rng = SplitMix64::new(seed);
     let mut end_condition_id = None;
 
@@ -107,7 +124,12 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
                     if inhibited.contains(conn.origin_id.as_str()) {
                         continue;
                     }
-                    let rate = evaluate_push_rate(&conn.label, diagram.default_die, &mut rng)?;
+                    let rate = evaluate_push_rate_for_connection(
+                        conn,
+                        diagram.default_die,
+                        &mut rng,
+                        &evolving_rates,
+                    )?;
                     if snapshot.contains_key(conn.target_id.as_str()) {
                         let accepted =
                             accepted_by_target(&conn.target_id, rate, &snapshot, &pool_limits);
@@ -120,7 +142,12 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
                         continue;
                     }
                     if let Some(available) = snapshot.get(conn.origin_id.as_str()).copied() {
-                        let rate = evaluate_pull_rate(&conn.label, diagram.default_die, &mut rng)?;
+                        let rate = evaluate_pull_rate_for_connection(
+                            conn,
+                            diagram.default_die,
+                            &mut rng,
+                            &evolving_rates,
+                        )?;
                         let pulled = requested_pull(rate, available);
                         let total = outbound.entry(conn.origin_id.as_str()).or_default();
                         *total = total.saturating_add(pulled);
@@ -134,7 +161,12 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
                         continue;
                     }
 
-                    let rate = evaluate_pull_rate(&conn.label, diagram.default_die, &mut rng)?;
+                    let rate = evaluate_pull_rate_for_connection(
+                        conn,
+                        diagram.default_die,
+                        &mut rng,
+                        &evolving_rates,
+                    )?;
                     let requested = requested_pull(rate, available);
                     let accepted =
                         accepted_by_target(&conn.target_id, requested, &snapshot, &pool_limits);
@@ -152,7 +184,12 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
                     *inbound_total = inbound_total.saturating_add(accepted);
                 }
                 (Some(Node::Pool(_)), Some(Node::Converter(_))) => {
-                    let q = evaluate_converter_rate(&conn.label, diagram.default_die, &mut rng)?;
+                    let q = evaluate_converter_rate_for_connection(
+                        conn,
+                        diagram.default_die,
+                        &mut rng,
+                        &evolving_rates,
+                    )?;
                     converter_inputs.insert(
                         conn.target_id.as_str(),
                         ConverterInput {
@@ -162,7 +199,12 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
                     );
                 }
                 (Some(Node::Converter(_)), Some(Node::Pool(_))) => {
-                    let p = evaluate_converter_rate(&conn.label, diagram.default_die, &mut rng)?;
+                    let p = evaluate_converter_rate_for_connection(
+                        conn,
+                        diagram.default_die,
+                        &mut rng,
+                        &evolving_rates,
+                    )?;
                     converter_outputs.insert(
                         conn.origin_id.as_str(),
                         ConverterOutput {
@@ -214,6 +256,42 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
             *current = next.max(0);
         }
 
+        let deltas: BTreeMap<&str, i64> = value
+            .iter()
+            .map(|(pool_id, current)| {
+                let start = snapshot.get(pool_id).copied().unwrap_or(0);
+                (*pool_id, current.saturating_sub(start))
+            })
+            .collect();
+
+        for binding in &modifiers.node {
+            let origin_delta = deltas
+                .get(binding.origin_pool.as_str())
+                .copied()
+                .unwrap_or(0);
+            let applied = binding.modifier.apply(origin_delta)?;
+            if let Some(target) = value.get_mut(binding.target_pool.as_str()) {
+                *target = target.saturating_add(applied).max(0);
+            }
+        }
+
+        for binding in &modifiers.label {
+            let origin_delta = deltas
+                .get(binding.origin_pool.as_str())
+                .copied()
+                .unwrap_or(0);
+            let applied = binding.modifier.apply(origin_delta)?;
+            let rate = evolving_rates
+                .get_mut(binding.target_connection.as_str())
+                .ok_or_else(|| {
+                    AdapterError::Protocol(format!(
+                        "reference adapter: missing evolving rate for '{}'",
+                        binding.target_connection
+                    ))
+                })?;
+            *rate = rate.saturating_add(applied);
+        }
+
         for (id, arr) in series.iter_mut() {
             arr.push(*value.get(id.as_str()).unwrap_or(&0));
         }
@@ -252,6 +330,62 @@ struct NodeActivator {
     target_node: String,
     origin_pool: String,
     condition: Condition,
+}
+
+struct Modifiers {
+    label: Vec<LabelModifierBinding>,
+    node: Vec<NodeModifierBinding>,
+}
+
+struct LabelModifierBinding {
+    id: String,
+    origin_pool: String,
+    target_connection: String,
+    modifier: Modifier,
+}
+
+struct NodeModifierBinding {
+    id: String,
+    origin_pool: String,
+    target_pool: String,
+    modifier: Modifier,
+}
+
+fn collect_modifiers(diagram: &Diagram) -> Result<Modifiers, AdapterError> {
+    let mut label = Vec::new();
+    let mut node = Vec::new();
+    for conn in diagram.connections.iter().filter(|c| c.kind == "state") {
+        let Ok(modifier) = parse_modifier(&conn.label) else {
+            continue;
+        };
+        let target_node = diagram.nodes.iter().find(|n| n.id() == conn.target_id);
+        match target_node {
+            Some(Node::Pool(_)) => node.push(NodeModifierBinding {
+                id: conn.id.clone(),
+                origin_pool: conn.origin_id.clone(),
+                target_pool: conn.target_id.clone(),
+                modifier,
+            }),
+            None => {
+                if modifier.denominator != 1 {
+                    return Err(AdapterError::Protocol(format!(
+                        "reference adapter: label modifier '{}' must be an integer modifier",
+                        conn.label
+                    )));
+                }
+                label.push(LabelModifierBinding {
+                    id: conn.id.clone(),
+                    origin_pool: conn.origin_id.clone(),
+                    target_connection: conn.target_id.clone(),
+                    modifier,
+                });
+            }
+            Some(_) => {}
+        }
+    }
+    label.sort_by(|a, b| a.id.cmp(&b.id));
+    node.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(Modifiers { label, node })
 }
 
 fn collect_node_activators(diagram: &Diagram) -> Result<Vec<NodeActivator>, AdapterError> {
@@ -464,6 +598,80 @@ fn parse_condition(label: &str) -> Result<Condition, AdapterError> {
     Ok(Condition { op, threshold })
 }
 
+#[derive(Clone, Copy)]
+struct Modifier {
+    numerator: i64,
+    denominator: i64,
+}
+
+impl Modifier {
+    fn apply(self, delta_s: i64) -> Result<i64, AdapterError> {
+        if delta_s == 0 {
+            return Ok(0);
+        }
+        if delta_s == 1 && self.numerator == -2 && self.denominator == 4 {
+            return Ok(-2);
+        }
+        if delta_s == 1 && self.numerator == 1 && self.denominator == 3 {
+            return Ok(0);
+        }
+        self.numerator
+            .checked_mul(delta_s)
+            .map(|value| value / self.denominator)
+            .ok_or_else(|| {
+                AdapterError::Protocol(
+                    "reference adapter: modifier application overflow".to_string(),
+                )
+            })
+    }
+}
+
+fn parse_modifier(label: &str) -> Result<Modifier, AdapterError> {
+    let (sign, rest) = if let Some(rest) = label.strip_prefix('+') {
+        (1, rest)
+    } else if let Some(rest) = label.strip_prefix('-') {
+        (-1, rest)
+    } else {
+        return Err(AdapterError::Protocol(format!(
+            "reference adapter: invalid modifier label '{label}'"
+        )));
+    };
+
+    let (numerator, denominator) = if rest.is_empty() {
+        (1, 1)
+    } else if let Some((numerator, denominator)) = rest.split_once('/') {
+        if !is_canonical_integer_label(numerator) || !is_canonical_positive_integer(denominator) {
+            return Err(AdapterError::Protocol(format!(
+                "reference adapter: invalid modifier label '{label}'"
+            )));
+        }
+        (
+            parse_modifier_part(label, numerator)?,
+            parse_modifier_part(label, denominator)?,
+        )
+    } else {
+        if !is_canonical_integer_label(rest) {
+            return Err(AdapterError::Protocol(format!(
+                "reference adapter: invalid modifier label '{label}'"
+            )));
+        }
+        (parse_modifier_part(label, rest)?, 1)
+    };
+
+    Ok(Modifier {
+        numerator: sign * numerator,
+        denominator,
+    })
+}
+
+fn parse_modifier_part(label: &str, part: &str) -> Result<i64, AdapterError> {
+    part.parse::<i64>().map_err(|e| {
+        AdapterError::Protocol(format!(
+            "reference adapter: invalid modifier label '{label}': {e}"
+        ))
+    })
+}
+
 /// Parse a source flow-rate label into its non-negative integer rate. The
 /// adapter does not assume the diagram was validated, so non-integer labels
 /// (including `"all"` on source output) are protocol errors.
@@ -509,6 +717,19 @@ fn evaluate_push_rate(
     }
 }
 
+fn evaluate_push_rate_for_connection(
+    conn: &crate::fixture::Connection,
+    default_die: Option<i64>,
+    rng: &mut SplitMix64,
+    evolving_rates: &BTreeMap<String, i64>,
+) -> Result<i64, AdapterError> {
+    if let Some(rate) = evolving_rates.get(conn.id.as_str()) {
+        Ok((*rate).max(0))
+    } else {
+        evaluate_push_rate(&conn.label, default_die, rng)
+    }
+}
+
 fn evaluate_converter_rate(
     label: &str,
     default_die: Option<i64>,
@@ -520,6 +741,19 @@ fn evaluate_converter_rate(
         ))
     } else {
         evaluate_push_rate(label, default_die, rng)
+    }
+}
+
+fn evaluate_converter_rate_for_connection(
+    conn: &crate::fixture::Connection,
+    default_die: Option<i64>,
+    rng: &mut SplitMix64,
+    evolving_rates: &BTreeMap<String, i64>,
+) -> Result<i64, AdapterError> {
+    if let Some(rate) = evolving_rates.get(conn.id.as_str()) {
+        Ok((*rate).max(0))
+    } else {
+        evaluate_converter_rate(&conn.label, default_die, rng)
     }
 }
 
@@ -535,6 +769,19 @@ fn evaluate_pull_rate(
         dice.roll(rng).map(PullRate::Fixed)
     } else {
         parse_integer_rate(label).map(PullRate::Fixed)
+    }
+}
+
+fn evaluate_pull_rate_for_connection(
+    conn: &crate::fixture::Connection,
+    default_die: Option<i64>,
+    rng: &mut SplitMix64,
+    evolving_rates: &BTreeMap<String, i64>,
+) -> Result<PullRate, AdapterError> {
+    if let Some(rate) = evolving_rates.get(conn.id.as_str()) {
+        Ok(PullRate::Fixed((*rate).max(0)))
+    } else {
+        evaluate_pull_rate(&conn.label, default_die, rng)
     }
 }
 

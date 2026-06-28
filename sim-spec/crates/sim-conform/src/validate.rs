@@ -13,7 +13,9 @@
 //!    pool-to-pool, or pool-to-converter), or converter-to-pool; every state
 //!    connection is a pool-origin activator targeting a source, drain, or
 //!    endCondition; `"all"` is valid only on drain and pool-to-pool pull
-//!    connections.
+//!    connections. State connections are either condition-label activators
+//!    (pool to source/drain/endCondition) or modifier-label modifiers (pool to a
+//!    pool node or fixed-integer resource connection id).
 //! 3. Fixture self-consistency rules from `docs/fixture-format.md` (only when the
 //!    input is a fixture, not a bare diagram):
 //!    1. `expect.series` / `expect.batch.series` key-set equals the diagram's
@@ -140,6 +142,16 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
     let mut duplicate_node_ids = BTreeSet::<&str>::new();
     let mut seen_connection_ids = BTreeSet::<&str>::new();
     let mut duplicate_connection_ids = BTreeSet::<&str>::new();
+    let all_connection_ids: BTreeSet<&str> = diagram
+        .connections
+        .iter()
+        .map(|connection| connection.id.as_str())
+        .collect();
+    let mut node_modifier_targets = BTreeSet::<&str>::new();
+    let has_modifier = diagram
+        .connections
+        .iter()
+        .any(|c| c.kind == "state" && is_modifier_label(&c.label));
 
     for node in &diagram.nodes {
         if !seen_node_ids.insert(node.id()) {
@@ -161,6 +173,16 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
         }
     }
 
+    if has_modifier {
+        for node_id in &seen_node_ids {
+            if all_connection_ids.contains(node_id) {
+                out.push(format!(
+                    "modifier diagrams require node and connection ids to be disjoint; id '{node_id}' is used by both"
+                ));
+            }
+        }
+    }
+
     for c in &diagram.connections {
         if !seen_connection_ids.insert(c.id.as_str()) {
             duplicate_connection_ids.insert(c.id.as_str());
@@ -177,12 +199,46 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
 
         let origin = diagram.nodes.iter().find(|n| n.id() == c.origin_id);
         let target = diagram.nodes.iter().find(|n| n.id() == c.target_id);
+        let target_connection = diagram
+            .connections
+            .iter()
+            .find(|candidate| candidate.id == c.target_id);
 
         match (c.kind.as_str(), origin, target) {
             (_, None, _) => out.push(format!(
                 "connection {}: originId '{}' references no node",
                 c.id, c.origin_id
             )),
+            ("state", Some(_), None) if is_modifier_label(&c.label) => match target_connection {
+                Some(target_connection) if target_connection.kind == "resource" => {
+                    if !matches!(origin, Some(Node::Pool(_))) {
+                        out.push(format!(
+                            "connection {}: modifier origins must be pool nodes",
+                            c.id
+                        ));
+                    }
+                    if !is_integer_modifier_label(&c.label) {
+                        out.push(format!(
+                            "connection {}: label modifier '{}' must use an integer modifier label",
+                            c.id, c.label
+                        ));
+                    }
+                    if !is_canonical_non_negative_integer(&target_connection.label) {
+                        out.push(format!(
+                                "connection {}: label modifier target '{}' must be a resource connection with a fixed non-negative integer label",
+                                c.id, c.target_id
+                            ));
+                    }
+                }
+                Some(_) => out.push(format!(
+                    "connection {}: label modifier target '{}' must be a resource connection",
+                    c.id, c.target_id
+                )),
+                None => out.push(format!(
+                    "connection {}: targetId '{}' references no node or resource connection",
+                    c.id, c.target_id
+                )),
+            },
             (_, _, None) => out.push(format!(
                 "connection {}: targetId '{}' references no node",
                 c.id, c.target_id
@@ -255,19 +311,66 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
             ) => {
                 if !is_condition_label(&c.label) {
                     out.push(format!(
-                        "connection {}: state label '{}' is not a valid condition",
+                        "connection {}: activator label '{}' must be a condition label",
                         c.id, c.label
                     ));
                 }
             }
+            ("state", Some(Node::Pool(_)), Some(Node::Pool(_))) => {
+                if is_modifier_label(&c.label) {
+                    node_modifier_targets.insert(c.target_id.as_str());
+                } else {
+                    out.push(format!(
+                        "connection {}: node modifier label '{}' must be a modifier label",
+                        c.id, c.label
+                    ));
+                }
+            }
+            ("state", Some(Node::Pool(_)), Some(Node::Converter(_))) => out.push(format!(
+                "connection {}: modifiers cannot target converter nodes",
+                c.id
+            )),
+            (
+                "state",
+                Some(_),
+                Some(
+                    Node::Pool(_)
+                    | Node::Source(_)
+                    | Node::Drain(_)
+                    | Node::EndCondition(_)
+                    | Node::Converter(_),
+                ),
+            ) if is_modifier_label(&c.label) => out.push(format!(
+                "connection {}: modifier origins must be pool nodes",
+                c.id
+            )),
+            ("state", Some(_), Some(Node::Source(_) | Node::Drain(_) | Node::EndCondition(_))) => {
+                out.push(format!(
+                    "connection {}: activator origins must be pool nodes",
+                    c.id
+                ))
+            }
             ("state", Some(_), Some(_)) => out.push(format!(
-                "connection {}: state connections are limited to pool -> source, pool -> drain, or pool -> endCondition activators",
+                "connection {}: state connections are limited to activators and modifiers",
                 c.id
             )),
             (kind, Some(_), Some(_)) => out.push(format!(
                 "connection {}: unsupported connection kind '{kind}'",
                 c.id
             )),
+        }
+    }
+
+    for c in diagram
+        .connections
+        .iter()
+        .filter(|c| c.kind == "state" && is_modifier_label(&c.label))
+    {
+        if node_modifier_targets.contains(c.origin_id.as_str()) {
+            out.push(format!(
+                "connection {}: modifier origin '{}' is itself targeted by a node modifier; modifier chaining is out of scope",
+                c.id, c.origin_id
+            ));
         }
     }
 
@@ -360,9 +463,37 @@ fn is_condition_label(label: &str) -> bool {
     is_canonical_non_negative_integer(label)
 }
 
+fn is_modifier_label(label: &str) -> bool {
+    let Some(rest) = label.strip_prefix(['+', '-']) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let (numerator, denominator) = match rest.split_once('/') {
+        Some((numerator, denominator)) => (numerator, Some(denominator)),
+        None => (rest, None),
+    };
+    is_canonical_non_negative_integer(numerator)
+        && denominator.is_none_or(is_canonical_positive_integer)
+}
+
+fn is_integer_modifier_label(label: &str) -> bool {
+    is_modifier_label(label) && !label.contains('/')
+}
+
 fn is_canonical_non_negative_integer(value: &str) -> bool {
     match value.as_bytes() {
         b"0" => true,
+        [first, rest @ ..] if (b'1'..=b'9').contains(first) => {
+            rest.iter().all(|b| b.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+fn is_canonical_positive_integer(value: &str) -> bool {
+    match value.as_bytes() {
         [first, rest @ ..] if (b'1'..=b'9').contains(first) => {
             rest.iter().all(|b| b.is_ascii_digit())
         }
@@ -1291,7 +1422,7 @@ mod tests {
             { "id": "fill", "kind": "resource", "originId": "tap", "targetId": "out", "label": "1" }
           ]
         }"#;
-        assert_violates(diagram, "state connections are limited");
+        assert_violates(diagram, "activator origins must be pool nodes");
     }
 
     #[test]
@@ -1306,7 +1437,7 @@ mod tests {
             { "id": "act", "kind": "state", "originId": "ctrl", "targetId": "target", "label": ">=1" }
           ]
         }"#;
-        assert_violates(diagram, "state connections are limited");
+        assert_violates(diagram, "must be a modifier label");
     }
 
     #[test]
