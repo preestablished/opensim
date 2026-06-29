@@ -80,8 +80,10 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
     let mut capacity_pool_inbound = BTreeMap::<&str, usize>::new();
     let mut converter_inbound = BTreeMap::<&str, usize>::new();
     let mut converter_outbound = BTreeMap::<&str, usize>::new();
-    let mut end_condition_inbound = BTreeMap::<&str, usize>::new();
+    let mut end_condition_inbound = BTreeMap::<String, usize>::new();
     let mut end_condition_other = BTreeMap::<&str, usize>::new();
+    let mut modifier_seen = false;
+    let mut node_modifier_targets = BTreeSet::<String>::new();
 
     for node in &diagram.nodes {
         match node {
@@ -101,7 +103,7 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
             }
             crate::model::Node::EndCondition(end_condition) => {
                 end_condition_inbound
-                    .entry(end_condition.id.as_str())
+                    .entry(end_condition.id.clone())
                     .or_default();
                 end_condition_other
                     .entry(end_condition.id.as_str())
@@ -124,6 +126,53 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
 
         let origin = diagram.nodes.iter().find(|n| n.id() == c.origin_id);
         let target = diagram.nodes.iter().find(|n| n.id() == c.target_id);
+
+        if c.kind == ConnectionKind::State {
+            match classify_state_connection(diagram, c) {
+                Ok(StateConnectionClassification::ConditionActivator {
+                    target_node_id, ..
+                }) => {
+                    if target.is_some_and(|node| node.is_end_condition()) {
+                        *end_condition_inbound.entry(target_node_id).or_default() += 1;
+                    }
+                }
+                Ok(StateConnectionClassification::NodeModifier { target_pool_id, .. }) => {
+                    modifier_seen = true;
+                    node_modifier_targets.insert(target_pool_id);
+                }
+                Ok(StateConnectionClassification::LabelModifier {
+                    target_connection_id,
+                    ..
+                }) => {
+                    modifier_seen = true;
+                    let target_connection = diagram
+                        .connections
+                        .iter()
+                        .find(|candidate| candidate.id == target_connection_id)
+                        .expect("classifier resolved target resource connection");
+                    if !fixed_integer_flow_label(&target_connection.label) {
+                        violations.push(format!(
+                            "connection {}: label modifier target '{}' must have a fixed integer resource label",
+                            c.id, target_connection.id
+                        ));
+                    }
+                    match crate::modifier::resolve_modifier(&c.label) {
+                        Ok(modifier) if modifier.denominator == 1 => {}
+                        Ok(_) => violations.push(format!(
+                            "connection {}: label modifier {:?} must be an integer modifier",
+                            c.id, c.label
+                        )),
+                        Err(err) => violations.push(format!(
+                            "connection {}: modifier label {:?} is not resolvable: {err}",
+                            c.id, c.label
+                        )),
+                    }
+                }
+                Err(message) => violations.push(message),
+            }
+            continue;
+        }
+
         if c.kind == ConnectionKind::Resource
             && c.label == "all"
             && (origin.is_some_and(|node| node.is_converter())
@@ -148,39 +197,6 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                 "connection {}: self-loop '{}' -> '{}' is not supported in M1",
                 c.id, c.origin_id, c.target_id
             )),
-            (Some(origin), Some(target))
-                if c.kind == ConnectionKind::State
-                    && origin.is_pool()
-                    && target.is_end_condition() =>
-            {
-                if let Err(err) = crate::condition::resolve_condition(&c.label, 0) {
-                    violations.push(format!(
-                        "connection {}: condition label {:?} is not resolvable: {err}",
-                        c.id, c.label
-                    ));
-                }
-                *end_condition_inbound
-                    .entry(c.target_id.as_str())
-                    .or_default() += 1;
-            }
-            (Some(origin), Some(target))
-                if c.kind == ConnectionKind::State
-                    && origin.is_pool()
-                    && (target.is_source() || target.is_drain()) =>
-            {
-                if let Err(err) = crate::condition::resolve_condition(&c.label, 0) {
-                    violations.push(format!(
-                        "connection {}: condition label {:?} is not resolvable: {err}",
-                        c.id, c.label
-                    ));
-                }
-            }
-            (Some(_), Some(_)) if c.kind == ConnectionKind::State => {
-                violations.push(format!(
-                    "connection {}: state endpoint pair '{} -> {}' is not supported in M1",
-                    c.id, c.origin_id, c.target_id
-                ));
-            }
             (Some(origin), Some(target))
                 if c.kind == ConnectionKind::Resource
                     && (origin.is_end_condition() || target.is_end_condition()) =>
@@ -250,6 +266,33 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                 "connection {}: endpoint pair '{} -> {}' is not supported in M1",
                 c.id, c.origin_id, c.target_id
             )),
+        }
+    }
+
+    if modifier_seen {
+        let node_ids = diagram
+            .nodes
+            .iter()
+            .map(|node| node.id())
+            .collect::<BTreeSet<_>>();
+        let connection_ids = diagram
+            .connections
+            .iter()
+            .map(|connection| connection.id.as_str())
+            .collect::<BTreeSet<_>>();
+        for id in node_ids.intersection(&connection_ids) {
+            violations.push(format!(
+                "modifier diagram has ambiguous id '{id}' used by both a node and a connection"
+            ));
+        }
+    }
+
+    for c in &diagram.connections {
+        if c.kind == ConnectionKind::State && node_modifier_targets.contains(&c.origin_id) {
+            violations.push(format!(
+                "connection {}: modifier chaining is not supported in M1",
+                c.id
+            ));
         }
     }
 
@@ -331,6 +374,10 @@ fn nonzero_decimal_without_leading_zero(value: &str) -> bool {
     matches!(chars.next(), Some('1'..='9')) && chars.all(|c| c.is_ascii_digit())
 }
 
+fn fixed_integer_flow_label(label: &str) -> bool {
+    label == "0" || nonzero_decimal_without_leading_zero(label)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)] // Used by the follow-on endpoint-validation bead; tests pin behavior now.
 pub(crate) enum StateConnectionClassification {
@@ -372,8 +419,8 @@ pub(crate) fn classify_state_connection(
     };
     if !origin.is_pool() {
         return Err(format!(
-            "connection {}: state origin '{}' must be a pool",
-            connection.id, connection.origin_id
+            "connection {}: state endpoint pair '{} -> {}' is not supported in M1: origin must be a pool",
+            connection.id, connection.origin_id, connection.target_id
         ));
     }
 
@@ -862,7 +909,6 @@ mod tests {
         for (origin, target) in [
             ("src", "ec"),
             ("drain", "ec"),
-            ("pool", "other_pool"),
             ("pool", "conv"),
             ("src", "drain"),
         ] {
@@ -878,6 +924,16 @@ mod tests {
                 ),
                 other => panic!("expected Validation for {origin}->{target}, got: {other:?}"),
             }
+        }
+
+        let condition_on_node_modifier =
+            end_condition_endpoint_diagram(vec![state_conn("bad", "pool", "other_pool", ">=1")]);
+        match check_endpoints(&condition_on_node_modifier) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter().any(|m| m.contains("modifier label")),
+                "pool->pool with condition label got: {v:?}"
+            ),
+            other => panic!("expected Validation for pool->pool condition, got: {other:?}"),
         }
     }
 

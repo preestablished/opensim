@@ -39,6 +39,11 @@ fn assert_schema_rejected(json: &str) {
     }
 }
 
+fn load_fixture_diagram(fixture_json: &str) -> sim_engine::Diagram {
+    let fixture = serde_json::from_str::<serde_json::Value>(fixture_json).unwrap();
+    load_value(fixture["diagram"].clone()).expect("fixture diagram loads")
+}
+
 #[test]
 fn golden_tap_and_bucket_loads() {
     let diagram = load(GOLDEN).expect("canonical tap & bucket must load");
@@ -325,6 +330,111 @@ fn loads_source_and_drain_state_activators() {
 }
 
 #[test]
+fn loads_modifier_fixture_diagrams() {
+    load_fixture_diagram(include_str!(
+        "../../sim-spec/fixtures/engine-of-growth.json"
+    ));
+    load_fixture_diagram(include_str!(
+        "../../sim-spec/fixtures/node-modifier-integer.json"
+    ));
+    load_fixture_diagram(include_str!(
+        "../../sim-spec/fixtures/node-modifier-fractional.json"
+    ));
+}
+
+#[test]
+fn rejects_fractional_label_modifier() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "grow", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" },
+        { "id": "bad", "kind": "state", "originId": "pool", "targetId": "grow", "label": "+1/2" }
+      ]
+    }"#;
+    match assert_rejected(diagram) {
+        EngineError::Validation(v) => assert!(
+            v.iter().any(|m| m.contains("integer modifier")),
+            "got: {v:?}"
+        ),
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn rejects_label_modifier_targeting_non_fixed_resource_label() {
+    let diagram = r#"{
+      "version": 1,
+      "defaultDie": 6,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "dice_feed", "kind": "resource", "originId": "src", "targetId": "pool", "label": "D" },
+        { "id": "bad", "kind": "state", "originId": "pool", "targetId": "dice_feed", "label": "+1" }
+      ]
+    }"#;
+    match assert_rejected(diagram) {
+        EngineError::Validation(v) => assert!(
+            v.iter().any(|m| m.contains("fixed integer resource label")),
+            "got: {v:?}"
+        ),
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn rejects_modifier_diagram_with_node_connection_id_collision() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "grow", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "grow", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" },
+        { "id": "bad", "kind": "state", "originId": "pool", "targetId": "grow", "label": "+1" }
+      ]
+    }"#;
+    match assert_rejected(diagram) {
+        EngineError::Validation(v) => {
+            assert!(v.iter().any(|m| m.contains("ambiguous")), "got: {v:?}")
+        }
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
+fn rejects_node_modifier_chaining() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "a", "type": "pool", "resources": { "default": 0 } },
+        { "id": "b", "type": "pool", "resources": { "default": 0 } },
+        { "id": "c", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "feed_a", "kind": "resource", "originId": "src", "targetId": "a", "label": "1" },
+        { "id": "mod_b", "kind": "state", "originId": "a", "targetId": "b", "label": "+1" },
+        { "id": "bad", "kind": "state", "originId": "b", "targetId": "c", "label": "+1" }
+      ]
+    }"#;
+    match assert_rejected(diagram) {
+        EngineError::Validation(v) => assert!(
+            v.iter().any(|m| m.contains("modifier chaining")),
+            "got: {v:?}"
+        ),
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+#[test]
 fn rejects_end_condition_with_resources() {
     let diagram = r#"{
       "version": 1,
@@ -388,10 +498,9 @@ fn rejects_activator_targeting_pool() {
       ]
     }"#;
     match assert_rejected(diagram) {
-        EngineError::Validation(v) => assert!(
-            v.iter().any(|m| m.contains("state endpoint pair")),
-            "got: {v:?}"
-        ),
+        EngineError::Validation(v) => {
+            assert!(v.iter().any(|m| m.contains("modifier label")), "got: {v:?}")
+        }
         other => panic!("expected a validation error, got: {other}"),
     }
 }
