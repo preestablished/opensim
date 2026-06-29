@@ -18,15 +18,17 @@ or a run feature.
    schema rejects them and the conformance gate would have nothing to check them
    against.
 
-2. **Label forms grow in lockstep with `sim-expression`.** Flow-rate labels are
-   resolved by *calling* `sim-expression` (see `src/flow.rs`); this crate never
-   parses labels. M1 exercises fixed non-negative-integer, `"all"`, dice,
-   condition, and signed modifier labels. Label modifiers are intentionally
-   narrower than node modifiers: they may target only fixed-integer resource
-   labels and must themselves be integer modifiers. A new label form is added to
-   `sim-expression` first (one form at a time, per that crate's
-   `CONTRIBUTING.md`) and consumed here without changing the call site. Do not
-   build label handling the evaluator does not yet support.
+2. **Label forms grow in lockstep with `sim-expression`.** Flow-rate,
+   condition, and modifier expression semantics are resolved by *calling*
+   `sim-expression` (see `src/flow.rs`, `src/condition.rs`, and
+   `src/modifier.rs`). This crate may still perform endpoint-specific syntactic
+   checks around those labels. M1 exercises fixed non-negative-integer, `"all"`,
+   dice, condition, and signed modifier labels. Label modifiers are
+   intentionally narrower than node modifiers: they may target only
+   fixed-integer resource labels and must themselves be integer modifiers. A new
+   label form is added to `sim-expression` first (one form at a time, per that
+   crate's `CONTRIBUTING.md`) and consumed here without changing the call site.
+   Do not build label handling the evaluator does not yet support.
 
 3. **No speculative scaffolding.** Until a feature is implemented, it is absent,
    not half-wired. Module stubs exist so each milestone bead edits its own file,

@@ -1,4 +1,4 @@
-//! The discrete time loop and the M1 two-phase synchronous step model.
+//! The discrete time loop and the M1 synchronous step model.
 //!
 //! [`run`] is the library's top-level entry: given a validated [`Diagram`] and
 //! [`RunParams`], it plays the run and returns a [`RunResult`]. It orchestrates
@@ -13,7 +13,7 @@
 //!
 //! - **Step 0** is the initial state: nothing fires; each `showInChart` node's
 //!   baseline value is recorded (a pool's initial `resources["default"]`).
-//! - **Each executed step `t` in `1..=steps`** runs the two-phase cycle:
+//! - **Each executed step `t` in `1..=steps`** runs the synchronous cycle:
 //!   *snapshot* the current node values (reads come from this snapshot), resolve
 //!   eligibility (automatic sources, drains, and converters fire), *stage* each
 //!   source's accepted units onto its target pool and each pull out of its
