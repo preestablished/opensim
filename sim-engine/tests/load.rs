@@ -49,6 +49,16 @@ fn assert_validation_contains(json: &str, expected: &str) {
     }
 }
 
+fn assert_single_validation_contains(json: &str, expected: &str) {
+    match assert_rejected(json) {
+        EngineError::Validation(v) => {
+            assert_eq!(v.len(), 1, "expected one validation message, got: {v:?}");
+            assert!(v[0].contains(expected), "expected {expected:?}, got: {v:?}");
+        }
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
 fn load_fixture_diagram(fixture_json: &str) -> sim_engine::Diagram {
     let fixture = serde_json::from_str::<serde_json::Value>(fixture_json).unwrap();
     load_value(fixture["diagram"].clone()).expect("fixture diagram loads")
@@ -419,30 +429,38 @@ fn rejects_label_modifier_targeting_non_fixed_resource_label() {
 
 #[test]
 fn rejects_modifier_label_targeting_condition_nodes() {
-    for (target_node, node_json) in [
+    for (target_node, extra_nodes, extra_connections) in [
         (
             "src",
             r#"{ "id": "src", "type": "source", "activationMode": "automatic" }"#,
+            "",
         ),
         (
             "drain",
             r#"{ "id": "drain", "type": "drain", "activationMode": "automatic" }"#,
+            "",
         ),
-        ("ec", r#"{ "id": "ec", "type": "endCondition" }"#),
+        (
+            "ec",
+            r#"{ "id": "ec", "type": "endCondition" }"#,
+            r#",
+                { "id": "valid_stop", "kind": "state", "originId": "pool", "targetId": "ec", "label": ">=1" }"#,
+        ),
     ] {
         let diagram = format!(
             r#"{{
               "version": 1,
               "nodes": [
                 {{ "id": "pool", "type": "pool", "resources": {{ "default": 0 }} }},
-                {node_json}
+                {extra_nodes}
               ],
               "connections": [
                 {{ "id": "bad", "kind": "state", "originId": "pool", "targetId": "{target_node}", "label": "+1" }}
+                {extra_connections}
               ]
             }}"#
         );
-        assert_validation_contains(&diagram, "condition label");
+        assert_single_validation_contains(&diagram, "condition label");
     }
 }
 
@@ -451,14 +469,18 @@ fn rejects_modifier_targeting_converter_or_missing_resource_connection() {
     let converter_target = r#"{
       "version": 1,
       "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
         { "id": "pool", "type": "pool", "resources": { "default": 0 } },
-        { "id": "conv", "type": "converter", "activationMode": "automatic" }
+        { "id": "conv", "type": "converter", "activationMode": "automatic" },
+        { "id": "product", "type": "pool", "resources": { "default": 0 } }
       ],
       "connections": [
+        { "id": "in", "kind": "resource", "originId": "pool", "targetId": "conv", "label": "1" },
+        { "id": "out", "kind": "resource", "originId": "conv", "targetId": "product", "label": "1" },
         { "id": "bad", "kind": "state", "originId": "pool", "targetId": "conv", "label": "+1" }
       ]
     }"#;
-    assert_validation_contains(converter_target, "state endpoint pair");
+    assert_single_validation_contains(converter_target, "state endpoint pair");
 
     let missing_target = r#"{
       "version": 1,
@@ -469,7 +491,7 @@ fn rejects_modifier_targeting_converter_or_missing_resource_connection() {
         { "id": "bad", "kind": "state", "originId": "pool", "targetId": "missing", "label": "+1" }
       ]
     }"#;
-    assert_validation_contains(missing_target, "references no node or resource connection");
+    assert_single_validation_contains(missing_target, "references no node or resource connection");
 }
 
 #[test]
