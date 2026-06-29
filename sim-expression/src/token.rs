@@ -16,11 +16,17 @@
 //! comparison operators and non-negative integer thresholds only. It deliberately
 //! does not recognize flow-rate-only tokens such as dice or `all`.
 //!
-//! Surrounding and separating whitespace is skipped. Any other character cannot
-//! begin a supported token in that tokenizer's context and is rejected with
-//! [`LabelError::Parse`] rather than being half-tokenized. Deferred forms (`%`,
-//! `|`, `*`, `+`/`-`, ranges, parentheses, `:`) surface as parse errors here
-//! and become real tokens, one form at a time, in later milestones.
+//! `tokenize_modifier` is the state-connection modifier tokenizer. It recognizes
+//! exactly one signed integer or fractional modifier after trimming surrounding
+//! Unicode whitespace, and deliberately rejects flow-rate and condition forms.
+//!
+//! Surrounding and separating whitespace is skipped by the flow-rate and
+//! condition tokenizers. The modifier tokenizer trims only surrounding
+//! whitespace. Any other character cannot begin a supported token in that
+//! tokenizer's context and is rejected with [`LabelError::Parse`] rather than
+//! being half-tokenized. Deferred forms (`%`, `|`, `*`, ranges, parentheses, `:`)
+//! surface as parse errors here and become real tokens, one form at a time, in
+//! later milestones.
 //!
 //! Tokenization is a pure function: it reads only its `&str` argument and holds
 //! no I/O or global state. Enforcing the single-rate grammar (an empty label
@@ -269,6 +275,11 @@ pub(crate) fn tokenize_modifier(input: &str) -> Result<Vec<Token>, LabelError> {
         ));
     }
 
+    validate_modifier_magnitude(numerator_text, true)?;
+    if let Some(denominator) = denominator_text {
+        validate_modifier_magnitude(denominator, false)?;
+    }
+
     let numerator = parse_modifier_numerator(sign, numerator_text)?;
     let denominator = match denominator_text {
         Some(denominator) => parse_modifier_denominator(denominator)?,
@@ -317,8 +328,6 @@ fn parse_u32_magnitude(lexeme: &str, context: &str) -> Result<u32, LabelError> {
 
 #[allow(dead_code)]
 fn parse_modifier_numerator(sign: char, lexeme: &str) -> Result<i64, LabelError> {
-    validate_modifier_magnitude(lexeme, true)?;
-
     let value = lexeme.parse::<u128>().map_err(|_| {
         LabelError::OutOfRange(format!(
             "modifier numerator '{lexeme}' does not fit in the supported range"
@@ -349,7 +358,6 @@ fn parse_modifier_numerator(sign: char, lexeme: &str) -> Result<i64, LabelError>
 
 #[allow(dead_code)]
 fn parse_modifier_denominator(lexeme: &str) -> Result<i64, LabelError> {
-    validate_modifier_magnitude(lexeme, false)?;
     let value = lexeme.parse::<u128>().map_err(|_| {
         LabelError::OutOfRange(format!(
             "modifier denominator '{lexeme}' does not fit in the supported range"
@@ -689,6 +697,13 @@ mod tests {
                 denominator: 4
             }])
         );
+        assert_eq!(
+            tokenize_modifier("-0/7"),
+            Ok(vec![Token::Modifier {
+                numerator: 0,
+                denominator: 7
+            }])
+        );
     }
 
     #[test]
@@ -766,6 +781,21 @@ mod tests {
             assert!(
                 matches!(tokenize_modifier(bad), Err(LabelError::OutOfRange(_))),
                 "expected OutOfRange error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_modifier_shape_takes_parse_precedence_over_overflow() {
+        for bad in [
+            "+9223372036854775808/",
+            "+9223372036854775808/0",
+            "+9223372036854775808/03",
+            "+9223372036854775808/3x",
+        ] {
+            assert!(
+                matches!(tokenize_modifier(bad), Err(LabelError::Parse(_))),
+                "expected Parse error for {bad:?}"
             );
         }
     }
