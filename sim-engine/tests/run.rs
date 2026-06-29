@@ -315,6 +315,25 @@ fn converter_zero_input_rate_is_idle() {
 }
 
 #[test]
+fn delay_parallel_pipeline_matches_sim_spec_golden() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/delay-parallel-pipeline.json");
+    let out = run_fixture(FIXTURE);
+    assert_eq!(out, fixture_expect(FIXTURE));
+    assert_eq!(
+        out["series"]["inbox"],
+        serde_json::json!([5, 4, 3, 2, 1, 0, 0, 0, 0])
+    );
+    assert_eq!(
+        out["series"]["dly"],
+        serde_json::json!([0, 1, 2, 3, 3, 3, 2, 1, 0])
+    );
+    assert_eq!(
+        out["series"]["outbox"],
+        serde_json::json!([0, 0, 0, 0, 1, 2, 3, 4, 5])
+    );
+}
+
+#[test]
 fn win_lose_race_end_condition_matches_contract() {
     let diagram = load(WIN_LOSE_RACE_END_CONDITION).unwrap();
     let result = run(&diagram, params("quick", 0, 10)).unwrap();

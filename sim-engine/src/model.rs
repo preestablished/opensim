@@ -51,7 +51,7 @@ pub struct Diagram {
 }
 
 /// An M1 node — exactly one of a `source`, `pool`, `drain`, `converter`,
-/// `register`, or `endCondition`,
+/// `delay`, `register`, or `endCondition`,
 /// discriminated by the `type` tag. Modelling this as an enum (rather than a
 /// struct with optional fields) is what makes a malformed combination — e.g. a
 /// source with `resources`, or a pool without — unrepresentable / rejected.
@@ -66,6 +66,8 @@ pub enum Node {
     Drain(DrainNode),
     /// An automatic resource converter with one input and one output.
     Converter(ConverterNode),
+    /// An automatic temporal buffer with one input and one delayed output.
+    Delay(DelayNode),
     /// A passive formula node that exposes an integer value.
     Register(RegisterNode),
     /// A state activator that can terminate a quick run.
@@ -175,6 +177,25 @@ pub struct ConverterNode {
     pub show_in_chart: Option<bool>,
 }
 
+/// A `delay` node. It is `automatic`, admits from exactly one pool, releases to
+/// exactly one pool after the output connection's fixed step count, and carries
+/// only an internal runtime buffer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelayNode {
+    /// Unique node id, referenced by connections.
+    pub id: String,
+    /// Display name (human-facing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// How the node is marked automatic. M1 needs only `"automatic"`.
+    #[serde(rename = "activationMode")]
+    pub activation_mode: ActivationMode,
+    /// Whether the delay's in-process count is recorded.
+    #[serde(rename = "showInChart", default)]
+    pub show_in_chart: bool,
+}
+
 /// A passive `register` node. It computes `formula` over single-letter input
 /// bindings at the start of each step and exposes the resulting integer value.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -263,8 +284,8 @@ pub enum ConnectionKind {
 }
 
 /// A resource connection. The M1 endpoint constraints (`source -> pool`,
-/// `pool -> pool`, `pool -> drain`, `pool -> converter`, or
-/// `converter -> pool`) are referential and enforced by
+/// `pool -> pool`, `pool -> drain`, `pool -> converter`, `converter -> pool`,
+/// `pool -> delay`, or `delay -> pool`) are referential and enforced by
 /// [`crate::validate`], not by the type system or the schema.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -273,10 +294,12 @@ pub struct Connection {
     pub id: String,
     /// The connection kind; `"resource"` in M1.
     pub kind: ConnectionKind,
-    /// Origin node id; must reference a `source`, `pool`, or `converter`.
+    /// Origin node id; must reference a `source`, `pool`, `converter`, or
+    /// `delay`.
     #[serde(rename = "originId")]
     pub origin_id: String,
-    /// Target node id; must reference a `pool`, `drain`, or `converter`.
+    /// Target node id; must reference a `pool`, `drain`, `converter`, or
+    /// `delay`.
     #[serde(rename = "targetId")]
     pub target_id: String,
     /// The flow rate, encoded as either a non-negative-integer JSON string or
@@ -293,6 +316,7 @@ impl Node {
             Node::Pool(p) => &p.id,
             Node::Drain(d) => &d.id,
             Node::Converter(c) => &c.id,
+            Node::Delay(d) => &d.id,
             Node::Register(r) => &r.id,
             Node::EndCondition(e) => &e.id,
         }
@@ -340,6 +364,11 @@ impl Node {
         matches!(self, Node::Converter(_))
     }
 
+    /// Whether this node is a `delay`.
+    pub fn is_delay(&self) -> bool {
+        matches!(self, Node::Delay(_))
+    }
+
     /// Whether this node is a `register`.
     pub fn is_register(&self) -> bool {
         matches!(self, Node::Register(_))
@@ -358,6 +387,7 @@ impl Node {
             Node::Pool(p) => p.show_in_chart,
             Node::Drain(_) => false,
             Node::Converter(_) => false,
+            Node::Delay(d) => d.show_in_chart,
             Node::Register(r) => r.show_in_chart,
             Node::EndCondition(_) => false,
         }
@@ -371,6 +401,7 @@ impl Node {
             Node::Pool(p) => Some(p.resources.default),
             Node::Drain(_) => None,
             Node::Converter(_) => None,
+            Node::Delay(_) => None,
             Node::Register(_) => None,
             Node::EndCondition(_) => None,
         }
@@ -398,7 +429,7 @@ pub fn load(json: &str) -> Result<Diagram, EngineError> {
 ///
 /// 1. **Schema** validation against the vendored `diagram.schema.json` (rejects
 ///    unknown node types, fractional/negative resources, numeric or
-///    badly-formatted flow-rate labels, a source or converter carrying
+///    badly-formatted flow-rate labels, a source, converter, or delay carrying
 ///    `resources`, a pool missing `resources`, `activationMode` on a pool,
 ///    `showInChart: true` on a source/drain/converter, and any unknown
 ///    property).
@@ -406,12 +437,13 @@ pub fn load(json: &str) -> Result<Diagram, EngineError> {
 /// 3. **Referential** rules JSON Schema cannot express: node ids and connection
 ///    ids are each unique; resource, activator, node-modifier, and
 ///    label-modifier endpoint pairs are supported; `"all"` is valid only on
-///    non-converter pulls; each pool has at most one outbound pull connection;
-///    each converter has exactly one inbound and one outbound resource
-///    connection; capacity pools start at or below capacity and have at most one
-///    inbound resource connection; modifier diagrams require node/connection id
-///    disjointness; modifier chaining is rejected; and label modifiers may
-///    target only fixed-integer resource labels with integer modifier labels.
+///    non-converter/non-delay pulls; each pool has at most one outbound pull
+///    connection; each converter and delay has exactly one inbound and one
+///    outbound resource connection; capacity pools start at or below capacity
+///    and have at most one inbound resource connection; modifier diagrams
+///    require node/connection id disjointness; modifier chaining is rejected;
+///    and label modifiers may target only fixed-integer resource labels with
+///    integer modifier labels.
 pub fn load_value(value: serde_json::Value) -> Result<Diagram, EngineError> {
     // Layer 1: JSON Schema validation (the primary structural gate).
     validate::validate_schema(&value)?;

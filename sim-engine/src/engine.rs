@@ -16,11 +16,12 @@
 //!   register's formula evaluated against that initial pool snapshot).
 //! - **Each executed step `t` in `1..=steps`** runs the synchronous cycle:
 //!   *snapshot* the current pool values, evaluate passive registers from that
-//!   snapshot, resolve eligibility (automatic sources, drains, and converters
-//!   fire), *stage* each source's accepted units onto its target pool and each
-//!   pull out of its origin pool (writes are staged, never observed mid-step),
-//!   resolve converter production, *commit* the staged deltas, apply post-commit
-//!   state modifiers, then *record* each `showInChart` node's value.
+//!   snapshot, resolve eligibility (automatic sources, drains, converters, and
+//!   delays fire), *stage* each source's accepted units onto its target pool and
+//!   each pull out of its origin pool (writes are staged, never observed
+//!   mid-step), resolve converter production and delay releases, *commit* the
+//!   staged deltas, apply post-commit state modifiers, then *record* each
+//!   `showInChart` node's value.
 //!
 //! State modifiers use each origin pool's resource-commit deltaS for the just
 //! finished step. Node modifiers apply directly after resource commit and before
@@ -161,6 +162,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
         })
         .map(|conn| (conn.origin_id.clone(), conn.target_id.clone()))
         .collect();
+    let delay_outputs = build_delay_outputs(diagram, &node_states)?;
     let activators = activators_by_target(diagram, &node_states);
     let mut end_conditions: Vec<EndConditionBinding> = diagram
         .nodes
@@ -225,6 +227,12 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             if resource_connection_is_inhibited(conn, &node_states, &inhibited) {
                 continue;
             }
+            if matches!(
+                node_states.get(conn.origin_id.as_str()),
+                Some(NodeState::Delay(_))
+            ) {
+                continue;
+            }
             let rate = resource_flow_rate(conn, &evolving_label_rates, &env, &mut rng)?;
             match node_states.get(conn.origin_id.as_str()) {
                 Some(NodeState::Source(s)) => {
@@ -275,6 +283,22 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                                 {
                                     converter.stage_input_rate(input_rate);
                                     converter.accept_pulled(pulled);
+                                }
+                            }
+                        }
+                        Some(NodeState::Delay(_)) => {
+                            if let FlowRate::Fixed(rate) = rate {
+                                let input_rate = u64::try_from(rate).unwrap_or(0);
+                                let admitted = input_rate.min(available);
+                                if let Some(NodeState::Pool(origin)) =
+                                    node_states.get_mut(conn.origin_id.as_str())
+                                {
+                                    origin.stage_outbound(admitted);
+                                }
+                                if let Some(NodeState::Delay(delay)) =
+                                    node_states.get_mut(conn.target_id.as_str())
+                                {
+                                    delay.stage_admit(admitted);
                                 }
                             }
                         }
@@ -329,6 +353,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                         converter.stage_output_rate(output_rate);
                     }
                 }
+                Some(NodeState::Delay(_)) => {}
                 // A validated diagram always has supported endpoints.
                 // Missing/drain origins are reachable only on hand-constructed
                 // unvalidated input and stage nothing.
@@ -359,6 +384,36 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             };
             let accepted = requested.min(free_space(&node_states, &snapshot, target_id));
             if let Some(NodeState::Pool(target)) = node_states.get_mut(target_id.as_str()) {
+                target.stage_inbound(accepted);
+            }
+        }
+
+        // Delay release is keyed by delay node, like converter production. The
+        // output connection label is a fixed hold duration, not a flow rate, so
+        // it is not resolved during flow-order visitation and consumes no RNG.
+        let delay_ids: Vec<String> = node_states
+            .iter()
+            .filter_map(|(id, st)| match st {
+                NodeState::Delay(_) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for delay_id in delay_ids {
+            let Some(binding) = delay_outputs.get(delay_id.as_str()) else {
+                continue;
+            };
+            let requested = match node_states.get_mut(delay_id.as_str()) {
+                Some(NodeState::Delay(delay)) => delay.commit(binding.steps),
+                _ => 0,
+            };
+            let accepted = requested.min(free_space(
+                &node_states,
+                &snapshot,
+                binding.target_pool_id.as_str(),
+            ));
+            if let Some(NodeState::Pool(target)) =
+                node_states.get_mut(binding.target_pool_id.as_str())
+            {
                 target.stage_inbound(accepted);
             }
         }
@@ -407,6 +462,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                 NodeState::Source(_)
                 | NodeState::Drain(_)
                 | NodeState::Converter(_)
+                | NodeState::Delay(_)
                 | NodeState::Register(_)
                 | NodeState::EndCondition(_) => {}
             }
@@ -521,6 +577,12 @@ struct TriggerBinding {
     drain_origin_pool_id: String,
     drain_input_connection_id: String,
     reverse: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DelayOutputBinding {
+    target_pool_id: String,
+    steps: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -717,6 +779,40 @@ fn build_trigger_bindings(diagram: &Diagram) -> Result<Vec<TriggerBinding>, Engi
     Ok(bindings)
 }
 
+fn build_delay_outputs(
+    diagram: &Diagram,
+    node_states: &BTreeMap<String, NodeState>,
+) -> Result<BTreeMap<String, DelayOutputBinding>, EngineError> {
+    let mut outputs = BTreeMap::new();
+    for conn in diagram
+        .connections
+        .iter()
+        .filter(|conn| conn.kind == ConnectionKind::Resource)
+    {
+        if !matches!(
+            node_states.get(conn.origin_id.as_str()),
+            Some(NodeState::Delay(_))
+        ) {
+            continue;
+        }
+        let steps = parse_canonical_fixed_rate(conn.label.as_str())?;
+        if steps <= 0 {
+            return Err(EngineError::Validation(vec![format!(
+                "connection {}: delay output steps must be positive",
+                conn.id
+            )]));
+        }
+        outputs.insert(
+            conn.origin_id.clone(),
+            DelayOutputBinding {
+                target_pool_id: conn.target_id.clone(),
+                steps: u64::try_from(steps).unwrap_or(u64::MAX),
+            },
+        );
+    }
+    Ok(outputs)
+}
+
 fn endpoint_pair_is_pool_to_pool(diagram: &Diagram, connection: &crate::model::Connection) -> bool {
     let origin = diagram
         .nodes
@@ -780,6 +876,7 @@ fn pool_deltas_after_commit(
             NodeState::Source(_)
             | NodeState::Drain(_)
             | NodeState::Converter(_)
+            | NodeState::Delay(_)
             | NodeState::Register(_)
             | NodeState::EndCondition(_) => None,
         })
@@ -967,6 +1064,7 @@ fn charted_value(states: &BTreeMap<String, NodeState>, id: &str) -> u64 {
     match states.get(id) {
         Some(NodeState::Pool(p)) => p.value(),
         Some(NodeState::Register(r)) => r.value(),
+        Some(NodeState::Delay(d)) => d.in_process(),
         _ => {
             debug_assert!(
                 false,

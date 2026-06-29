@@ -194,6 +194,12 @@ fn passive_register_fixture_round_trips() {
 }
 
 #[test]
+fn delay_parallel_pipeline_fixture_round_trips() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/delay-parallel-pipeline.json");
+    assert_fixture_round_trips_through_adapter(FIXTURE);
+}
+
+#[test]
 fn non_golden_valid_run_round_trips() {
     // A different steps count (not just the golden 5) -> N+1 entries.
     let input = GOLDEN_INPUT.replace(r#""steps": 5"#, r#""steps": 3"#);

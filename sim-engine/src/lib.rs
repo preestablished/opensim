@@ -3,7 +3,7 @@
 //! The deterministic headless simulation core for the node-based resource-economy
 //! platform. Milestone 1 now covers the shared sim-spec fixture surface: a
 //! discrete time loop running a synchronous snapshot/stage/commit step
-//! model over `source`, `pool`, `drain`, `converter`, `register`, and
+//! model over `source`, `pool`, `drain`, `converter`, `delay`, `register`, and
 //! `endCondition` nodes with resource connections, activators, dice/fixed/`all`
 //! flow-rate labels, register formulas, and state modifiers.
 //!

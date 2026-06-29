@@ -332,6 +332,32 @@ fn loads_converter_and_it_is_not_charted() {
 }
 
 #[test]
+fn loads_delay_and_round_trips_fields() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "inbox", "type": "pool", "resources": { "default": 5 } },
+        { "id": "dly", "type": "delay", "label": "Delay", "activationMode": "automatic", "showInChart": true },
+        { "id": "outbox", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "in", "kind": "resource", "originId": "inbox", "targetId": "dly", "label": "1" },
+        { "id": "out", "kind": "resource", "originId": "dly", "targetId": "outbox", "label": "3" }
+      ]
+    }"#;
+    let d = load(diagram).expect("valid delay diagram loads");
+    let delay = d.nodes.iter().find(|n| n.id() == "dly").unwrap();
+    assert!(delay.is_delay());
+    assert!(delay.show_in_chart());
+    assert_eq!(delay.initial_count(), None);
+
+    let round_trip = serde_json::to_value(&d).unwrap();
+    assert_eq!(round_trip["nodes"][1]["type"], "delay");
+    assert_eq!(round_trip["nodes"][1]["showInChart"], true);
+    assert!(round_trip["nodes"][1].get("resources").is_none());
+}
+
+#[test]
 fn loads_end_condition_with_state_connection_and_explicit_show_in_chart_false() {
     let diagram = r#"{
       "version": 1,
@@ -1101,6 +1127,38 @@ fn rejects_converter_carrying_resources() {
       ]
     }"#;
     assert_schema_rejected(diagram);
+}
+
+#[test]
+fn rejects_delay_carrying_resources() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "inbox", "type": "pool", "resources": { "default": 5 } },
+        { "id": "dly", "type": "delay", "activationMode": "automatic", "resources": { "default": 0 } },
+        { "id": "outbox", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "in", "kind": "resource", "originId": "inbox", "targetId": "dly", "label": "1" },
+        { "id": "out", "kind": "resource", "originId": "dly", "targetId": "outbox", "label": "3" }
+      ]
+    }"#;
+    assert_schema_rejected(diagram);
+}
+
+#[test]
+fn rejects_delay_without_output() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "inbox", "type": "pool", "resources": { "default": 5 } },
+        { "id": "dly", "type": "delay", "activationMode": "automatic" }
+      ],
+      "connections": [
+        { "id": "in", "kind": "resource", "originId": "inbox", "targetId": "dly", "label": "1" }
+      ]
+    }"#;
+    assert_validation_contains(diagram, "delay 'dly' has 0 outbound resource connections");
 }
 
 // ---- Uniqueness rejection ----

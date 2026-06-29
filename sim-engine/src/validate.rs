@@ -63,16 +63,16 @@ pub fn validate_schema(diagram: &Value) -> Result<(), EngineError> {
 }
 
 /// Enforce the M1 endpoint constraints: each resource connection must be
-/// `source -> pool`, `pool -> pool`, `pool -> drain`, `pool -> converter`, or
-/// `converter -> pool`; each state connection must be a pool/register-origin
-/// activator targeting a source, drain, or endCondition, a pool-to-register
-/// input binding, a node modifier (`pool -> pool`), or a label modifier
-/// (`pool -> resource connection`);
+/// `source -> pool`, `pool -> pool`, `pool -> drain`, `pool -> converter`,
+/// `converter -> pool`, `pool -> delay`, or `delay -> pool`; each state
+/// connection must be a pool/register-origin activator targeting a source,
+/// drain, or endCondition, a pool-to-register input binding, a node modifier
+/// (`pool -> pool`), or a label modifier (`pool -> resource connection`);
 /// `"all"` is valid only for non-converter pull connections; bare dice labels
 /// require `defaultDie`; self-loops are rejected; capacity pools must start
 /// within capacity and have at most one inbound resource connection; each pool
-/// can have at most one outbound pull resource connection; each converter has
-/// exactly one inbound and one outbound resource connection; modifier diagrams
+/// can have at most one outbound pull resource connection; each converter and
+/// delay has exactly one inbound and one outbound resource connection; modifier diagrams
 /// require node ids and connection ids to be disjoint; modifier chaining is not
 /// supported; and label modifiers may target only fixed-integer resource labels
 /// with integer modifier labels.
@@ -85,6 +85,8 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
     let mut capacity_pool_inbound = BTreeMap::<&str, usize>::new();
     let mut converter_inbound = BTreeMap::<&str, usize>::new();
     let mut converter_outbound = BTreeMap::<&str, usize>::new();
+    let mut delay_inbound = BTreeMap::<&str, usize>::new();
+    let mut delay_outbound = BTreeMap::<&str, usize>::new();
     let mut passive_drain_inbound = BTreeMap::<String, usize>::new();
     let mut trigger_targets = BTreeMap::<String, usize>::new();
     let mut activator_targets = BTreeMap::<String, usize>::new();
@@ -111,6 +113,10 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
             crate::model::Node::Converter(converter) => {
                 converter_inbound.entry(converter.id.as_str()).or_default();
                 converter_outbound.entry(converter.id.as_str()).or_default();
+            }
+            crate::model::Node::Delay(delay) => {
+                delay_inbound.entry(delay.id.as_str()).or_default();
+                delay_outbound.entry(delay.id.as_str()).or_default();
             }
             crate::model::Node::EndCondition(end_condition) => {
                 end_condition_inbound
@@ -330,6 +336,18 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                 *converter_inbound.entry(c.target_id.as_str()).or_default() += 1;
             }
             (Some(origin), Some(target))
+                if c.kind == ConnectionKind::Resource && origin.is_pool() && target.is_delay() =>
+            {
+                *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
+                *delay_inbound.entry(c.target_id.as_str()).or_default() += 1;
+                if !fixed_integer_flow_label(&c.label) {
+                    violations.push(format!(
+                        "connection {}: delay input label {:?} must be a fixed integer",
+                        c.id, c.label
+                    ));
+                }
+            }
+            (Some(origin), Some(target))
                 if c.kind == ConnectionKind::Resource && origin.is_pool() && target.is_pool() =>
             {
                 *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
@@ -349,6 +367,27 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                     *capacity_pool_inbound
                         .entry(c.target_id.as_str())
                         .or_default() += 1;
+                }
+            }
+            (Some(origin), Some(target))
+                if c.kind == ConnectionKind::Resource && origin.is_delay() && target.is_pool() =>
+            {
+                *delay_outbound.entry(c.origin_id.as_str()).or_default() += 1;
+                if target_capacity(diagram, c.target_id.as_str()).is_some() {
+                    *capacity_pool_inbound
+                        .entry(c.target_id.as_str())
+                        .or_default() += 1;
+                }
+                if !fixed_integer_flow_label(&c.label) {
+                    violations.push(format!(
+                        "connection {}: delay output steps label {:?} must be a fixed integer",
+                        c.id, c.label
+                    ));
+                } else if c.label == "0" {
+                    violations.push(format!(
+                        "connection {}: delay output steps must be positive",
+                        c.id
+                    ));
                 }
             }
             (Some(_), Some(_)) => violations.push(format!(
@@ -416,6 +455,22 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
         if count != 1 {
             violations.push(format!(
                 "converter '{converter_id}' has {count} outbound resource connections; exactly one is required"
+            ));
+        }
+    }
+
+    for (delay_id, count) in delay_inbound {
+        if count != 1 {
+            violations.push(format!(
+                "delay '{delay_id}' has {count} inbound resource connections; exactly one is required"
+            ));
+        }
+    }
+
+    for (delay_id, count) in delay_outbound {
+        if count != 1 {
+            violations.push(format!(
+                "delay '{delay_id}' has {count} outbound resource connections; exactly one is required"
             ));
         }
     }
@@ -917,8 +972,8 @@ pub fn check_unique_connection_ids(diagram: &Diagram) -> Result<(), EngineError>
 mod tests {
     use super::*;
     use crate::model::{
-        ActivationMode, Connection, ConnectionKind, ConverterNode, DrainNode, EndConditionNode,
-        Node, PoolNode, Resources, SourceNode,
+        ActivationMode, Connection, ConnectionKind, ConverterNode, DelayNode, DrainNode,
+        EndConditionNode, Node, PoolNode, Resources, SourceNode,
     };
 
     fn conn(id: &str) -> Connection {
@@ -977,6 +1032,15 @@ mod tests {
             label: None,
             activation_mode: ActivationMode::Automatic,
             show_in_chart: None,
+        })
+    }
+
+    fn delay(id: &str) -> Node {
+        Node::Delay(DelayNode {
+            id: id.to_string(),
+            label: None,
+            activation_mode: ActivationMode::Automatic,
+            show_in_chart: false,
         })
     }
 
@@ -1058,6 +1122,17 @@ mod tests {
                 drain("drain"),
                 drain("other_drain"),
             ],
+            connections,
+        }
+    }
+
+    fn delay_endpoint_diagram(connections: Vec<Connection>) -> Diagram {
+        Diagram {
+            version: 1,
+            id: None,
+            name: None,
+            default_die: None,
+            nodes: vec![pool("pool"), pool("other_pool"), delay("delay")],
             connections,
         }
     }
@@ -1148,6 +1223,15 @@ mod tests {
             endpoint_conn("empty", "pool", "drain", "all"),
             endpoint_conn("convert_in", "raw", "conv", "2"),
             endpoint_conn("convert_out", "conv", "other_pool", "1"),
+        ]);
+        assert!(check_endpoints(&d).is_ok());
+    }
+
+    #[test]
+    fn endpoint_matrix_accepts_pool_to_delay_to_pool() {
+        let d = delay_endpoint_diagram(vec![
+            endpoint_conn("in", "pool", "delay", "1"),
+            endpoint_conn("out", "delay", "other_pool", "3"),
         ]);
         assert!(check_endpoints(&d).is_ok());
     }
@@ -1509,6 +1593,76 @@ mod tests {
                 Err(EngineError::Validation(v)) => assert!(
                     v.iter().any(|m| m.contains("not valid on converter")),
                     "{origin}->{target} got: {v:?}"
+                ),
+                other => panic!("expected Validation for {origin}->{target}, got: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn delay_requires_exactly_one_inbound_and_one_outbound() {
+        let missing_out = delay_endpoint_diagram(vec![endpoint_conn("in", "pool", "delay", "1")]);
+        match check_endpoints(&missing_out) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter()
+                    .any(|m| m.contains("delay 'delay'") && m.contains("0 outbound")),
+                "got: {v:?}"
+            ),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+
+        let duplicate_in = delay_endpoint_diagram(vec![
+            endpoint_conn("in_a", "pool", "delay", "1"),
+            endpoint_conn("in_b", "other_pool", "delay", "1"),
+            endpoint_conn("out", "delay", "other_pool", "3"),
+        ]);
+        match check_endpoints(&duplicate_in) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter()
+                    .any(|m| m.contains("delay 'delay'") && m.contains("2 inbound")),
+                "got: {v:?}"
+            ),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn delay_rejects_all_dice_and_non_positive_steps() {
+        for (id, origin, target, label, expected) in [
+            ("all_in", "pool", "delay", "all", "delay input label"),
+            ("dice_in", "pool", "delay", "D6", "delay input label"),
+            (
+                "all_out",
+                "delay",
+                "other_pool",
+                "all",
+                "delay output steps label",
+            ),
+            (
+                "dice_out",
+                "delay",
+                "other_pool",
+                "D6",
+                "delay output steps label",
+            ),
+            (
+                "zero_out",
+                "delay",
+                "other_pool",
+                "0",
+                "delay output steps must be positive",
+            ),
+        ] {
+            let paired = if origin == "delay" {
+                endpoint_conn("in", "pool", "delay", "1")
+            } else {
+                endpoint_conn("out", "delay", "other_pool", "3")
+            };
+            let d = delay_endpoint_diagram(vec![endpoint_conn(id, origin, target, label), paired]);
+            match check_endpoints(&d) {
+                Err(EngineError::Validation(v)) => assert!(
+                    v.iter().any(|m| m.contains(expected)),
+                    "{origin}->{target} {label:?} got: {v:?}"
                 ),
                 other => panic!("expected Validation for {origin}->{target}, got: {other:?}"),
             }

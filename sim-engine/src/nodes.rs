@@ -1,6 +1,6 @@
 //! Runtime node behaviours for the M1 node set (automatic `source` and `drain`
-//! nodes plus a `pool` and `converter`), expressed as the two-phase snapshot /
-//! stage / commit operations the step loop drives.
+//! nodes plus `pool`, `converter`, and `delay`), expressed as the two-phase
+//! snapshot / stage / commit operations the step loop drives.
 //!
 //! These types hold the *runtime* state of a node during a run, distinct from
 //! the static [`crate::model`] definitions parsed from JSON. Keeping node state
@@ -19,6 +19,9 @@
 //! * **Converter** — `activationMode: automatic`, so it pulls from one pool,
 //!   keeps a committed per-run buffer, and produces to one output pool in the
 //!   same step after all converter connection labels have been resolved.
+//! * **Delay** — `activationMode: automatic`, so it admits from one pool,
+//!   holds each admitted cohort for the output connection's fixed number of
+//!   steps, and releases matured cohorts during the post-flow phase.
 //! * **Pool** — holds non-negative integer resources keyed by the implicit
 //!   `"default"` color. Its value is the sum of those per-color counts (just the
 //!   `default` count in M1). At commit it gains staged inbound and loses staged
@@ -36,6 +39,8 @@
 //! computations within a step see consistent pre-step values regardless of
 //! order.
 
+use std::collections::VecDeque;
+
 use crate::model::{Node, OverflowAction};
 
 /// Runtime state of a single node during a run.
@@ -52,6 +57,8 @@ pub enum NodeState {
     Drain(DrainState),
     /// An automatic converter with a carried buffer.
     Converter(ConverterState),
+    /// An automatic temporal buffer with carried cohorts.
+    Delay(DelayState),
     /// An end condition carries no runtime state.
     EndCondition(EndConditionState),
     /// A passive register with its computed value for the current step.
@@ -71,6 +78,7 @@ impl NodeState {
             )),
             Node::Drain(_) => NodeState::Drain(DrainState::new()),
             Node::Converter(_) => NodeState::Converter(ConverterState::new()),
+            Node::Delay(_) => NodeState::Delay(DelayState::new()),
             Node::EndCondition(_) => NodeState::EndCondition(EndConditionState::new()),
             Node::Register(_) => NodeState::Register(RegisterState::new()),
         }
@@ -214,6 +222,58 @@ impl ConverterState {
 }
 
 impl Default for ConverterState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Runtime state of a `delay`.
+///
+/// Cohorts are ordered by admission step. During a step, admissions are staged
+/// separately; at delay commit the matured front cohort is released, then this
+/// step's staged cohort is appended so it starts its countdown for future steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelayState {
+    cohorts: VecDeque<u64>,
+    staged_admitted: u64,
+}
+
+impl DelayState {
+    /// Create a delay runtime state with an empty per-run buffer.
+    pub fn new() -> Self {
+        DelayState {
+            cohorts: VecDeque::new(),
+            staged_admitted: 0,
+        }
+    }
+
+    /// Stage units admitted during the current step.
+    pub fn stage_admit(&mut self, units: u64) {
+        self.staged_admitted = self.staged_admitted.saturating_add(units);
+    }
+
+    /// Release the cohort admitted `steps` commits earlier and advance time.
+    pub fn commit(&mut self, steps: u64) -> u64 {
+        let release = if self.cohorts.len() >= usize::try_from(steps).unwrap_or(usize::MAX) {
+            self.cohorts.pop_front().unwrap_or(0)
+        } else {
+            0
+        };
+        self.cohorts.push_back(self.staged_admitted);
+        self.staged_admitted = 0;
+        release
+    }
+
+    /// Current in-process count, including this step's staged admission.
+    pub fn in_process(&self) -> u64 {
+        self.cohorts
+            .iter()
+            .copied()
+            .fold(self.staged_admitted, u64::saturating_add)
+    }
+}
+
+impl Default for DelayState {
     fn default() -> Self {
         Self::new()
     }
@@ -498,6 +558,7 @@ mod tests {
                 }
                 NodeState::Drain(_) => assert!(node.is_drain()),
                 NodeState::Converter(_) => assert!(node.is_converter()),
+                NodeState::Delay(_) => assert!(node.is_delay()),
                 NodeState::Register(_) => assert!(node.is_register()),
                 NodeState::EndCondition(_) => assert!(node.is_end_condition()),
             }
@@ -528,6 +589,27 @@ mod tests {
         converter.accept_pulled(0);
         assert_eq!(converter.produce_and_commit(), 0);
         assert_eq!(converter.buffer(), 0);
+    }
+
+    #[test]
+    fn delay_releases_admitted_cohorts_after_fixed_steps() {
+        let mut delay = DelayState::new();
+
+        delay.stage_admit(1);
+        assert_eq!(delay.commit(3), 0);
+        assert_eq!(delay.in_process(), 1);
+
+        delay.stage_admit(1);
+        assert_eq!(delay.commit(3), 0);
+        assert_eq!(delay.in_process(), 2);
+
+        delay.stage_admit(1);
+        assert_eq!(delay.commit(3), 0);
+        assert_eq!(delay.in_process(), 3);
+
+        delay.stage_admit(1);
+        assert_eq!(delay.commit(3), 1);
+        assert_eq!(delay.in_process(), 3);
     }
 
     #[test]
