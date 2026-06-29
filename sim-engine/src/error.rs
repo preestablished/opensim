@@ -10,7 +10,7 @@
 //! The enum is `#[non_exhaustive]` because it is designed to grow: the flow bead
 //! added the `Flow` variant and a `From<sim_expression::LabelError>` impl so a
 //! failed flow-rate resolution surfaces as an `EngineError` via `?`; later beads
-//! may add more.
+//! added condition and modifier variants for those label contexts.
 
 use std::error::Error;
 use std::fmt;
@@ -42,6 +42,8 @@ pub enum EngineError {
     Flow(sim_expression::LabelError),
     /// A state activator condition `label` could not be resolved.
     Condition(sim_expression::LabelError),
+    /// A state modifier `label` could not be resolved.
+    Modifier(sim_expression::LabelError),
 }
 
 impl fmt::Display for EngineError {
@@ -62,6 +64,7 @@ impl fmt::Display for EngineError {
             ),
             EngineError::Flow(e) => write!(f, "flow-rate resolution failed: {e}"),
             EngineError::Condition(e) => write!(f, "condition resolution failed: {e}"),
+            EngineError::Modifier(e) => write!(f, "modifier resolution failed: {e}"),
         }
     }
 }
@@ -70,7 +73,7 @@ impl Error for EngineError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             // Chain to the underlying label error so callers can walk the cause.
-            EngineError::Flow(e) | EngineError::Condition(e) => Some(e),
+            EngineError::Flow(e) | EngineError::Condition(e) | EngineError::Modifier(e) => Some(e),
             _ => None,
         }
     }

@@ -25,6 +25,7 @@ pub mod env;
 pub mod error;
 pub mod flow;
 pub mod model;
+pub mod modifier;
 pub mod nodes;
 pub mod result;
 pub mod rng;
