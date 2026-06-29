@@ -559,4 +559,18 @@ mod tests {
         pool.commit();
         assert_eq!(pool.value(), 8);
     }
+
+    #[test]
+    fn modifier_delta_positive_saturates_at_u64_max() {
+        let mut pool = PoolState::new(u64::MAX - 1, None, None);
+        pool.apply_modifier_delta(i64::MAX);
+        assert_eq!(pool.value(), u64::MAX);
+    }
+
+    #[test]
+    fn modifier_delta_i64_min_clamps_at_zero() {
+        let mut pool = PoolState::new(1, None, None);
+        pool.apply_modifier_delta(i64::MIN);
+        assert_eq!(pool.value(), 0);
+    }
 }
