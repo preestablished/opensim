@@ -52,6 +52,7 @@ fn committed_fixtures() -> Vec<PathBuf> {
         "bathtub-saturation.json",
         "capacity-block.json",
         "capacity-drain.json",
+        "delay-parallel-pipeline.json",
         "dice-2d6-source.json",
         "dice-bare-d.json",
         "dice-d6-source.json",

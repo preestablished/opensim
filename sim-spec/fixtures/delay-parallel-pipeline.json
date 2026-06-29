@@ -1,0 +1,24 @@
+{
+  "name": "delay parallel pipeline",
+  "description": "An inbox pool admits one unit per step into a parallel delay that holds each unit for 3 steps before releasing to an outbox.",
+  "diagram": {
+    "version": 1,
+    "nodes": [
+      { "id": "inbox", "type": "pool", "label": "Inbox", "showInChart": true, "resources": { "default": 5 } },
+      { "id": "dly", "type": "delay", "label": "Delay", "activationMode": "automatic", "showInChart": true },
+      { "id": "outbox", "type": "pool", "label": "Outbox", "showInChart": true, "resources": { "default": 0 } }
+    ],
+    "connections": [
+      { "id": "inbox_dly", "kind": "resource", "originId": "inbox", "targetId": "dly", "label": "1" },
+      { "id": "dly_outbox", "kind": "resource", "originId": "dly", "targetId": "outbox", "label": "3" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 8 },
+  "expect": {
+    "series": {
+      "inbox": [5, 4, 3, 2, 1, 0, 0, 0, 0],
+      "dly": [0, 1, 2, 3, 3, 3, 2, 1, 0],
+      "outbox": [0, 0, 0, 0, 1, 2, 3, 4, 5]
+    }
+  }
+}

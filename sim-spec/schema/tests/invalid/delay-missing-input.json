@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "dly", "type": "delay", "activationMode": "automatic" },
+    { "id": "outbox", "type": "pool", "resources": { "default": 0 } }
+  ],
+  "connections": [
+    { "id": "dly_outbox", "kind": "resource", "originId": "dly", "targetId": "outbox", "label": "1" }
+  ]
+}

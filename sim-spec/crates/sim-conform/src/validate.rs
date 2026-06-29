@@ -10,7 +10,8 @@
 //!    the `showInChart: true`-on-source/drain rejection.
 //! 2. Referential endpoint checks (not expressible in JSON Schema): every
 //!    resource connection is source-to-pool, a pull (pool-to-drain,
-//!    pool-to-pool, or pool-to-converter), or converter-to-pool; every state
+//!    pool-to-pool, pool-to-converter, or pool-to-delay), converter-to-pool, or
+//!    delay-to-pool; every state
 //!    connection is a pool-origin activator targeting a source, drain, or
 //!    endCondition; `"all"` is valid only on drain and pool-to-pool pull
 //!    connections. State connections are either condition-label activators
@@ -138,6 +139,8 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
     let mut inbound_to_capacity_pool = BTreeMap::<&str, usize>::new();
     let mut converter_inbound = BTreeMap::<&str, usize>::new();
     let mut converter_outbound = BTreeMap::<&str, usize>::new();
+    let mut delay_inbound = BTreeMap::<&str, usize>::new();
+    let mut delay_outbound = BTreeMap::<&str, usize>::new();
     let mut trigger_targets = BTreeMap::<&str, usize>::new();
     let mut activator_targets = BTreeMap::<&str, usize>::new();
     let mut register_inputs = BTreeMap::<&str, BTreeSet<char>>::new();
@@ -174,6 +177,9 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
         } else if let Node::Converter(_) = node {
             converter_inbound.insert(node.id(), 0);
             converter_outbound.insert(node.id(), 0);
+        } else if let Node::Delay(_) = node {
+            delay_inbound.insert(node.id(), 0);
+            delay_outbound.insert(node.id(), 0);
         } else if let Node::Register(register) = node {
             register_inputs.insert(node.id(), BTreeSet::new());
             register_outputs.insert(node.id(), 0);
@@ -242,6 +248,22 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                                 c.id, c.target_id
                             ));
                     }
+                    let target_origin = diagram
+                        .nodes
+                        .iter()
+                        .find(|n| n.id() == target_connection.origin_id);
+                    let target_target = diagram
+                        .nodes
+                        .iter()
+                        .find(|n| n.id() == target_connection.target_id);
+                    if matches!(target_origin, Some(Node::Delay(_)))
+                        || matches!(target_target, Some(Node::Delay(_)))
+                    {
+                        out.push(format!(
+                            "connection {}: label modifiers cannot target delay resource connections",
+                            c.id
+                        ));
+                    }
                 }
                 Some(_) => out.push(format!(
                     "connection {}: label modifier target '{}' must be a resource connection",
@@ -307,6 +329,50 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                     ));
                 }
                 *converter_outbound.entry(c.origin_id.as_str()).or_default() += 1;
+                if pool.capacity.is_some() {
+                    *inbound_to_capacity_pool
+                        .entry(c.target_id.as_str())
+                        .or_default() += 1;
+                }
+            }
+            ("resource", Some(Node::Pool(_)), Some(Node::Delay(_))) => {
+                if c.label == "all" {
+                    out.push(format!(
+                        "connection {}: label \"all\" is not valid on delay input",
+                        c.id
+                    ));
+                } else if is_dice_label(&c.label) {
+                    out.push(format!(
+                        "connection {}: dice label '{}' is not valid on delay input",
+                        c.id, c.label
+                    ));
+                } else if !is_canonical_non_negative_integer(&c.label) {
+                    out.push(format!(
+                        "connection {}: delay input label '{}' must be a fixed non-negative integer",
+                        c.id, c.label
+                    ));
+                }
+                *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
+                *delay_inbound.entry(c.target_id.as_str()).or_default() += 1;
+            }
+            ("resource", Some(Node::Delay(_)), Some(Node::Pool(pool))) => {
+                if c.label == "all" {
+                    out.push(format!(
+                        "connection {}: label \"all\" is not valid on delay output",
+                        c.id
+                    ));
+                } else if is_dice_label(&c.label) {
+                    out.push(format!(
+                        "connection {}: dice label '{}' is not valid on delay output",
+                        c.id, c.label
+                    ));
+                } else if !is_canonical_positive_integer(&c.label) {
+                    out.push(format!(
+                        "connection {}: delay output label '{}' must be a fixed positive integer steps value",
+                        c.id, c.label
+                    ));
+                }
+                *delay_outbound.entry(c.origin_id.as_str()).or_default() += 1;
                 if pool.capacity.is_some() {
                     *inbound_to_capacity_pool
                         .entry(c.target_id.as_str())
@@ -469,10 +535,12 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                     ));
                 }
             }
-            ("state", Some(Node::Pool(_)), Some(Node::Converter(_))) => out.push(format!(
-                "connection {}: modifiers cannot target converter nodes",
-                c.id
-            )),
+            ("state", Some(Node::Pool(_)), Some(Node::Converter(_) | Node::Delay(_))) => {
+                out.push(format!(
+                    "connection {}: modifiers cannot target converter or delay nodes",
+                    c.id
+                ))
+            }
             (
                 "state",
                 Some(_),
@@ -481,7 +549,8 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                     | Node::Source(_)
                     | Node::Drain(_)
                     | Node::EndCondition(_)
-                    | Node::Converter(_),
+                    | Node::Converter(_)
+                    | Node::Delay(_),
                 ),
             ) if is_modifier_label(&c.label) => out.push(format!(
                 "connection {}: modifier origins must be pool nodes",
@@ -643,6 +712,22 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
         }
     }
 
+    for (delay_id, count) in delay_inbound {
+        if count != 1 {
+            out.push(format!(
+                "delay '{delay_id}' has {count} inbound resource connections; exactly one pool-to-delay input is required"
+            ));
+        }
+    }
+
+    for (delay_id, count) in delay_outbound {
+        if count != 1 {
+            out.push(format!(
+                "delay '{delay_id}' has {count} outbound resource connections; exactly one delay-to-pool output is required"
+            ));
+        }
+    }
+
     out
 }
 
@@ -651,6 +736,10 @@ fn dice_label_requires_default_die(label: &str) -> bool {
         return false;
     };
     label[d_pos + 1..].is_empty()
+}
+
+fn is_dice_label(label: &str) -> bool {
+    label.contains('D')
 }
 
 fn is_condition_label(label: &str) -> bool {

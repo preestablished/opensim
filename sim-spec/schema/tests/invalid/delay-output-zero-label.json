@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "inbox", "type": "pool", "resources": { "default": 1 } },
+    { "id": "dly", "type": "delay", "activationMode": "automatic" },
+    { "id": "outbox", "type": "pool", "resources": { "default": 0 } }
+  ],
+  "connections": [
+    { "id": "inbox_dly", "kind": "resource", "originId": "inbox", "targetId": "dly", "label": "1" },
+    { "id": "dly_outbox", "kind": "resource", "originId": "dly", "targetId": "outbox", "label": "0" }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "inbox", "type": "pool", "resources": { "default": 1 } },
+    { "id": "dly", "type": "delay", "activationMode": "automatic" }
+  ],
+  "connections": [
+    { "id": "inbox_dly", "kind": "resource", "originId": "inbox", "targetId": "dly", "label": "1" }
+  ]
+}

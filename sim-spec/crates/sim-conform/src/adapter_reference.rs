@@ -11,8 +11,9 @@
 //! (sum of `resources`); for each executed step `t ≥ 1`, every automatic source
 //! fires and pushes its outgoing connection's integer flow-rate `r` into the
 //! target pool, every pull connection reads from the origin pool's
-//! start-of-step snapshot, and each converter consumes from its input pool into a
-//! carried buffer before producing to its output pool in the same step. Resource
+//! start-of-step snapshot, each converter consumes from its input pool into a
+//! carried buffer before producing to its output pool in the same step, and each
+//! delay admits fixed-rate pool input into per-release-step cohorts. Resource
 //! labels are evaluated fresh each step. Dice labels draw from the run PRNG in
 //! the normative connection order; fixed labels and `"all"` draw nothing.
 //! Capacity limits clamp accepted inbound; drain overflow destroys excess from a
@@ -46,6 +47,7 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
     let mut value: BTreeMap<&str, i64> = BTreeMap::new();
     let mut pool_limits: BTreeMap<&str, PoolLimit> = BTreeMap::new();
     let mut converter_buffer: BTreeMap<&str, i64> = BTreeMap::new();
+    let mut delay_buffer: BTreeMap<&str, BTreeMap<u64, i64>> = BTreeMap::new();
     for node in &diagram.nodes {
         match node {
             Node::Pool(pool) => {
@@ -61,6 +63,9 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
             Node::Converter(_) => {
                 converter_buffer.insert(node.id(), 0);
             }
+            Node::Delay(_) => {
+                delay_buffer.insert(node.id(), BTreeMap::new());
+            }
             Node::Source(_) | Node::Drain(_) | Node::EndCondition(_) | Node::Register(_) => {}
         }
     }
@@ -72,7 +77,11 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
     let mut series: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     for node in &diagram.nodes {
         if node.show_in_chart() {
-            let baseline = *value.get(node.id()).unwrap_or(&0);
+            let baseline = if delay_buffer.contains_key(node.id()) {
+                0
+            } else {
+                *value.get(node.id()).unwrap_or(&0)
+            };
             series.insert(node.id().to_string(), vec![baseline]);
         }
     }
@@ -111,8 +120,11 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
     let mut rng = SplitMix64::new(seed);
     let mut end_condition_id = None;
 
-    for _step in 0..steps {
+    for step in 1..=steps {
         let mut snapshot = value.clone();
+        for delay_id in delay_buffer.keys() {
+            snapshot.remove(delay_id);
+        }
         evaluate_registers(&registers, &value, &mut snapshot)?;
         for register in &registers {
             if let Some(current) = snapshot.get(register.id.as_str()).copied() {
@@ -124,6 +136,8 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
         let mut outbound: BTreeMap<&str, i64> = BTreeMap::new();
         let mut converter_inputs: BTreeMap<&str, ConverterInput<'_>> = BTreeMap::new();
         let mut converter_outputs: BTreeMap<&str, ConverterOutput<'_>> = BTreeMap::new();
+        let mut delay_inputs: BTreeMap<&str, DelayInput<'_>> = BTreeMap::new();
+        let mut delay_outputs: BTreeMap<&str, DelayOutput<'_>> = BTreeMap::new();
         let mut trigger_origin_satisfied: BTreeMap<&str, bool> = BTreeMap::new();
 
         for conn in &ordered_connections {
@@ -232,6 +246,26 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
                         },
                     );
                 }
+                (Some(Node::Pool(_)), Some(Node::Delay(_))) => {
+                    let admit_rate = parse_integer_rate(&conn.label)?;
+                    delay_inputs.insert(
+                        conn.target_id.as_str(),
+                        DelayInput {
+                            origin_pool: conn.origin_id.as_str(),
+                            admit_rate,
+                        },
+                    );
+                }
+                (Some(Node::Delay(_)), Some(Node::Pool(_))) => {
+                    let steps = parse_delay_steps(&conn.label)?;
+                    delay_outputs.insert(
+                        conn.origin_id.as_str(),
+                        DelayOutput {
+                            target_pool: conn.target_id.as_str(),
+                            steps,
+                        },
+                    );
+                }
                 _ => {}
             }
         }
@@ -265,6 +299,29 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
             let inbound_total = inbound.entry(output.target_pool).or_default();
             *inbound_total = inbound_total.saturating_add(accepted);
             *buffer = buffer_after.saturating_sub(conversions.saturating_mul(input.requirement));
+        }
+
+        for (delay_id, buffer) in delay_buffer.iter_mut() {
+            let (Some(input), Some(output)) =
+                (delay_inputs.get(delay_id), delay_outputs.get(delay_id))
+            else {
+                continue;
+            };
+
+            let matured = buffer.remove(&step).unwrap_or(0);
+            let released = accepted_by_target(output.target_pool, matured, &snapshot, &pool_limits);
+            let inbound_total = inbound.entry(output.target_pool).or_default();
+            *inbound_total = inbound_total.saturating_add(released);
+
+            let available = snapshot.get(input.origin_pool).copied().unwrap_or(0);
+            let admitted = input.admit_rate.min(available);
+            if admitted > 0 {
+                let release_step = step.saturating_add(output.steps);
+                let cohort = buffer.entry(release_step).or_default();
+                *cohort = cohort.saturating_add(admitted);
+            }
+            let outbound_total = outbound.entry(input.origin_pool).or_default();
+            *outbound_total = outbound_total.saturating_add(admitted);
         }
 
         let mut fired_passive_drains = BTreeSet::<&str>::new();
@@ -343,7 +400,11 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
         }
 
         for (id, arr) in series.iter_mut() {
-            arr.push(*value.get(id.as_str()).unwrap_or(&0));
+            let current = delay_buffer
+                .get(id.as_str())
+                .map(delay_in_process_count)
+                .unwrap_or_else(|| *value.get(id.as_str()).unwrap_or(&0));
+            arr.push(current);
         }
 
         let mut fired = Vec::new();
@@ -635,6 +696,18 @@ struct ConverterOutput<'a> {
     produced_per_conversion: i64,
 }
 
+#[derive(Clone, Copy)]
+struct DelayInput<'a> {
+    origin_pool: &'a str,
+    admit_rate: i64,
+}
+
+#[derive(Clone, Copy)]
+struct DelayOutput<'a> {
+    target_pool: &'a str,
+    steps: u64,
+}
+
 impl OverflowAction {
     fn from_option(value: Option<&str>) -> Self {
         match value {
@@ -667,6 +740,10 @@ fn accepted_by_target(
     }
 }
 
+fn delay_in_process_count(buffer: &BTreeMap<u64, i64>) -> i64 {
+    buffer.values().copied().fold(0i64, i64::saturating_add)
+}
+
 /// A source fires iff it is automatic. M1 sources require `activationMode:
 /// "automatic"`; a source defaults to automatic per `03-nodes.md`, so a missing
 /// mode is treated as automatic too.
@@ -676,6 +753,7 @@ fn is_automatic_source(node: &Node) -> bool {
         Node::Pool(_)
         | Node::Drain(_)
         | Node::Converter(_)
+        | Node::Delay(_)
         | Node::EndCondition(_)
         | Node::Register(_) => false,
     }
@@ -696,6 +774,7 @@ fn is_automatic_drain(node: &Node) -> bool {
         Node::Source(_)
         | Node::Pool(_)
         | Node::Converter(_)
+        | Node::Delay(_)
         | Node::EndCondition(_)
         | Node::Register(_) => false,
     }
@@ -1065,6 +1144,20 @@ fn parse_integer_rate(label: &str) -> Result<i64, AdapterError> {
         )));
     }
     Ok(rate)
+}
+
+fn parse_delay_steps(label: &str) -> Result<u64, AdapterError> {
+    let steps = parse_integer_rate(label)?;
+    if steps <= 0 {
+        return Err(AdapterError::Protocol(format!(
+            "reference adapter: delay output steps '{label}' must be positive"
+        )));
+    }
+    u64::try_from(steps).map_err(|_| {
+        AdapterError::Protocol(format!(
+            "reference adapter: delay output steps '{label}' are out of range"
+        ))
+    })
 }
 
 fn is_canonical_integer_label(label: &str) -> bool {

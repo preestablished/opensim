@@ -112,6 +112,7 @@ pub enum Node {
     Pool(PoolNode),
     Drain(DrainNode),
     Converter(ConverterNode),
+    Delay(DelayNode),
     #[serde(rename = "endCondition")]
     EndCondition(EndConditionNode),
     Register(RegisterNode),
@@ -163,6 +164,17 @@ pub struct ConverterNode {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DelayNode {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(rename = "activationMode", default)]
+    pub activation_mode: Option<String>,
+    #[serde(rename = "showInChart", default)]
+    pub show_in_chart: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct EndConditionNode {
     pub id: String,
     #[serde(default)]
@@ -204,6 +216,7 @@ impl Node {
             Node::Pool(p) => &p.id,
             Node::Drain(d) => &d.id,
             Node::Converter(c) => &c.id,
+            Node::Delay(d) => &d.id,
             Node::EndCondition(e) => &e.id,
             Node::Register(r) => &r.id,
         }
@@ -215,6 +228,7 @@ impl Node {
         match self {
             Node::Source(_) | Node::Drain(_) | Node::Converter(_) | Node::EndCondition(_) => false,
             Node::Pool(p) => p.show_in_chart,
+            Node::Delay(d) => d.show_in_chart,
             Node::Register(r) => r.show_in_chart,
         }
     }
@@ -226,6 +240,7 @@ impl Node {
             Node::Source(_)
             | Node::Drain(_)
             | Node::Converter(_)
+            | Node::Delay(_)
             | Node::EndCondition(_)
             | Node::Register(_) => None,
             // Saturating fold never panics on overflow. (The schema admits only

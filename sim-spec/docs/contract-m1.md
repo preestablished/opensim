@@ -75,14 +75,16 @@ M1 uses only the directly-observable subset of the two-phase synchronous step
 model from `02-simulation-engine.md`. M1 supports the original `source → pool`
 topology, the bathtub topology `source → pool → drain`, pool-to-pool pull
 connections with optional capacity on pools, and the single-input/single-output
-converter topology `pool → converter → pool`, plus passive registers that read
-pool inputs and drive activators. It still has no multi-inbound capacity
-contention. The step model is therefore still a small snapshot/stage/commit
-subset:
+converter topology `pool → converter → pool`, the fixed-step automatic delay
+topology `pool → delay → pool`, plus passive registers that read pool inputs and
+drive activators. It still has no multi-inbound capacity contention. The step
+model is therefore still a small snapshot/stage/commit subset:
 
 **Step 0 (baseline, no firing).**
 Record each charted node's initial value. For the M1 `pool`, that is the sum of
-its initial `resources` counts (= `resources["default"]`, see §3).
+its initial `resources` counts (= `resources["default"]`, see §3). For the M1
+`delay`, that is its initial in-process count, always `0` because delay contents
+reset at the start of every run.
 
 **Each executed step `t ≥ 1`:**
 
@@ -104,11 +106,13 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    creating deliberate one-step control latency. Step 0 records a passive
    register baseline computed from the initial snapshot.
 3. Identify every node whose `activationMode` is `"automatic"`. In M1 the
-   **`source`** and automatic **`drain`** may fire in the automatic pass and may
-   be activator-gated. A drain whose `activationMode` is `"passive"` never fires
-   automatically: it stages no pull during ordinary pull staging unless a trigger
-   fires it later in the same step. `activationMode` is meaningful only on
-   sources, drains, and converters (see §3); a `pool` omits it and never fires.
+   **`source`**, automatic **`drain`**, **`converter`**, and **`delay`** may fire
+   in the automatic pass. Sources and automatic drains may be activator-gated; a
+   delay is not a valid activator target in this increment. A drain whose
+   `activationMode` is `"passive"` never fires automatically: it stages no pull
+   during ordinary pull staging unless a trigger fires it later in the same
+   step. `activationMode` is meaningful only on sources, drains, converters, and
+   delays (see §3); a `pool` omits it and never fires.
 4. Evaluate inbound state activators that target **`source`** or automatic
    **`drain`** nodes against the start-of-step snapshot. Each activator's origin
    must be a pool or register. A pool-origin activator reads that origin pool's
@@ -125,7 +129,8 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    target, where `r` is the connection's evaluated flow rate (the parsed
    `label`, see §3 and §4). In M1 each source output targets a pool, and `"all"`
    is not a valid source-to-pool label.
-6. A **pull connection** is pool-to-drain, pool-to-pool, or pool-to-converter.
+6. A **pull connection** is pool-to-drain, pool-to-pool, pool-to-converter, or
+   pool-to-delay.
    It evaluates the connection's flow-rate label against the **origin pool's
    start-of-step snapshot**:
    - an integer label pulls `min(r, snapshot)` units, where `r` is the parsed
@@ -149,7 +154,20 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    stages `conversions * p` inbound to the output pool in the same step; and
    commits `buffer = buffer_after - conversions * q`. Converter output obeys the
    target pool's capacity rule below. A converter has no chartable value series.
-8. Propagate trigger state connections after resource staging and before
+8. A **`delay`** is automatic and has exactly one pool input and one pool output.
+   Let `r` be the fixed non-negative integer input label and `d` be the fixed
+   positive integer output label. The output label is a **steps** value, not a
+   flow rate. At run start, the delay's per-cohort buffer is empty. During flow
+   resolution at step `t`, the delay pulls `min(r, origin_pool_snapshot)` from
+   the input pool and records those admitted units as a cohort maturing at step
+   `t + d`. During commit, the delay releases the cohort admitted exactly `d`
+   steps earlier into its output pool, clamped by that pool's capacity; units
+   beyond free capacity are dropped. A resource admitted at step `t` first
+   appears in the output pool's recorded value at step `t + d`. After commit,
+   the delay advances its internal clock once. A delay's chartable value is its
+   current in-process count after releases and admissions for the committed
+   step. Delay values are not valid state-connection origins in this M1 slice.
+9. Propagate trigger state connections after resource staging and before
    modifiers. A trigger's origin is a pool whose single inbound resource pull
    connection is its input. A forward trigger (`*`) fires its target passive
    drain when that input is satisfied; a reverse trigger (`!`) fires it when the
@@ -159,7 +177,7 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    destruction in the current step. Each passive drain fires at most once per
    step. Trigger labels consume no PRNG, are not driven by `deltaS`, and are not
    deferred to the next step.
-9. Apply pool capacity/overflow and commit all staged source pushes and pulls
+10. Apply pool capacity/overflow and commit all staged source pushes and pulls
    together. A pool with no `capacity` accepts all inbound. A pool with
    `capacity` has
    start-of-step free space `capacity - snapshot` clamped at zero. Inbound to
@@ -174,7 +192,7 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    Commit code must defensively clamp at zero rather than allowing a negative
    pool value; with the snapshot rules above, conforming M1 diagrams should not
    need that clamp.
-10. Compute modifier effects from this step's resource-committed values. For a
+11. Compute modifier effects from this step's resource-committed values. For a
    modifier whose origin pool is `S`, define
    `deltaS(t) = committed_value(end of step t) - snapshot_value(start of step t)`.
    A **label modifier** is a `state` connection from a pool to a resource
@@ -194,7 +212,7 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    connection ids; a modifier target resolves to a resource connection only when
    no node has that id. Modifier chaining is out of scope: a modifier origin pool
    must not itself be the target of a node modifier.
-11. Record the committed value for every charted node. Then evaluate every
+12. Record the committed value for every charted node. Then evaluate every
    `endCondition` activator. Pool-origin endCondition activators read the
    committed pool value after recording; register-origin endCondition activators
    read the step-2 register value fixed for this step. If any activator is true,
@@ -203,8 +221,8 @@ its initial `resources` counts (= `resources["default"]`, see §3).
 
 A pool's **value at any step** is defined as the **sum of its per-color
 `resources` counts**. In M1 the only color is the implicit `"default"`, so a
-pool's value equals `resources["default"]`. A drain has no chartable value series
-in M1.
+pool's value equals `resources["default"]`. A delay's value is its current
+in-process count after commit. A drain has no chartable value series in M1.
 
 ### Worked instance — win/lose race end condition
 
@@ -510,6 +528,30 @@ from whichever converter connection is visited first.
 conversions, and does not divide by zero. When `p = 0`, conversions may consume
 buffer but stage no product.
 
+### Worked instance — delay parallel pipeline
+
+Pool `inbox` starts with `5` units. Automatic delay `dly` admits `1` unit per
+step from `inbox`; its output label is `3`, so each admitted unit is held for
+three steps and released to `outbox` at commit of step `t + 3`. `run.steps = 8`.
+
+| step | inbox snapshot | admitted | released | delay in-process | inbox value | outbox value |
+|-----:|---------------:|---------:|---------:|-----------------:|------------:|-------------:|
+| 0 | 5 | baseline | baseline | 0 | 5 | 0 |
+| 1 | 5 | 1 | 0 | 1 | 4 | 0 |
+| 2 | 4 | 1 | 0 | 2 | 3 | 0 |
+| 3 | 3 | 1 | 0 | 3 | 2 | 0 |
+| 4 | 2 | 1 | 1 | 3 | 1 | 1 |
+| 5 | 1 | 1 | 1 | 3 | 0 | 2 |
+| 6 | 0 | 0 | 1 | 2 | 0 | 3 |
+| 7 | 0 | 0 | 1 | 1 | 0 | 4 |
+| 8 | 0 | 0 | 1 | 0 | 0 | 5 |
+
+`inbox` series = **`[5, 4, 3, 2, 1, 0, 0, 0, 0]`**; `dly` series =
+**`[0, 1, 2, 3, 3, 3, 2, 1, 0]`**; `outbox` series =
+**`[0, 0, 0, 0, 1, 2, 3, 4, 5]`**. The first unit admitted at step 1 first
+appears in `outbox` at recorded step 4; the last unit admitted at step 5 first
+appears at recorded step 8.
+
 ---
 
 ## 3. Field-name table (pinned)
@@ -541,6 +583,7 @@ shape. Node and connection objects are held in two arrays under the fixed keys
 **Version decision for additive node/connection additions.** Drain nodes,
 pool-to-drain resource connections, the `"all"` flow-rate label, capacity
 fields, pool-to-pool pulls, dice labels, Multiple Run fixtures, converter nodes,
+delay nodes,
 endCondition nodes, state end-condition activators, state activators that gate
 source/drain firing, triggers, modifiers, and passive register nodes are
 additive to the original source-to-pool contract: existing version-1 diagrams
@@ -564,12 +607,12 @@ canonical structure rather than each inventing one.
 | Field | Required | M1 type / values | Meaning |
 |-------|:--------:|------------------|---------|
 | `id` | yes | string | Unique node id, referenced by connections. |
-| `type` | yes | `"pool"` \| `"source"` \| `"drain"` \| `"converter"` \| `"endCondition"` \| `"register"` | The only six node types in M1. |
+| `type` | yes | `"pool"` \| `"source"` \| `"drain"` \| `"converter"` \| `"delay"` \| `"endCondition"` \| `"register"` | The only seven node types in M1. |
 | `label` | no | string | Display name (human-facing; not the flow-rate label). |
-| `activationMode` | source/drain/converter: yes; pool: no | source/converter: `"automatic"`; drain: `"automatic"` \| `"passive"` | How a node is marked for firing. Passive is valid only on drains. Meaningful only on `source`, `drain`, and `converter`; a `pool` omits it. |
+| `activationMode` | source/drain/converter/delay: yes; pool/register/endCondition: no | source/converter/delay: `"automatic"`; drain: `"automatic"` \| `"passive"` | How a node is marked for firing. Passive is valid only on drains. Meaningful only on `source`, `drain`, `converter`, and `delay`; a `pool` omits it. |
 | `mode` | register: yes; others: no | register: `"passive"` | Passive register mode. Interactive registers are out of scope. |
 | `formula` | register: yes; others: no | string | Passive register formula. M1 validates the conjunction-of-comparisons grammar described in §2. |
-| `showInChart` | no | boolean | Chart-recording flag (from `08`). **Schema-owned field.** When omitted it defaults to `false` (not charted). `true` is permitted on `pool` and `register` nodes in M1. A `source`, `drain`, `converter`, or `endCondition` carries no value series, so `showInChart: true` on those nodes is rejected. |
+| `showInChart` | no | boolean | Chart-recording flag (from `08`). **Schema-owned field.** When omitted it defaults to `false` (not charted). `true` is permitted on `pool`, `delay`, and `register` nodes in M1. A `source`, `drain`, `converter`, or `endCondition` carries no value series, so `showInChart: true` on those nodes is rejected. |
 
 ### Pool (additional field)
 
@@ -598,6 +641,20 @@ not charted. `showInChart` may be omitted or explicitly `false`, but
 `converter → pool` resource connection. Multiple inputs/outputs, converter
 charting, source/drain endpoints on converters, converter-to-converter
 connections, and `"all"` on either converter connection are out of scope.
+
+### Delay (additional constraints)
+
+A `delay` has no `resources` or `capacity` fields. It carries a run-local
+per-cohort integer buffer that starts empty at the start of every run.
+`activationMode` is required and fixed to `"automatic"` in this increment.
+`showInChart: true` is permitted and records the delay's in-process count after
+each committed step. This increment admits exactly one inbound `pool → delay`
+resource connection and exactly one outbound `delay → pool` resource connection.
+The input connection label must be a fixed non-negative integer admit rate; the
+output connection label must be a fixed positive integer steps value. `"all"`,
+dice labels, random delay durations, dynamic delay durations, delay state
+origins, delay activators, and label modifiers targeting delay input/output
+connections are out of scope.
 
 ### End Condition (additional constraints)
 
@@ -636,13 +693,14 @@ register dependencies and interactive registers are out of scope.
 |-------|:--------:|------------------|---------|
 | `id` | yes | string | Unique connection id. |
 | `kind` | yes | `"resource"` | The only connection kind in M1. |
-| `originId` | yes | string | Must reference either a **`source`** for source-to-pool flow, a **`pool`** for pull flow, or a **`converter`** for converter output. |
-| `targetId` | yes | string | Must reference either a **`pool`** for source-to-pool, pool-to-pool, or converter-to-pool flow; a **`drain`** for pool-to-drain flow; or a **`converter`** for pool-to-converter flow. |
+| `originId` | yes | string | Must reference either a **`source`** for source-to-pool flow, a **`pool`** for pull flow, a **`converter`** for converter output, or a **`delay`** for delay output. |
+| `targetId` | yes | string | Must reference either a **`pool`** for source-to-pool, pool-to-pool, converter-to-pool, or delay-to-pool flow; a **`drain`** for pool-to-drain flow; a **`converter`** for pool-to-converter flow; or a **`delay`** for pool-to-delay flow. |
 | `label` | yes | string matching the broad M1 label pattern (see below) | The flow rate, encoded as a **JSON string**. |
 
-The five valid M1 resource-connection endpoint pairs are **source-to-pool**,
-**pool-to-drain**, **pool-to-pool**, **pool-to-converter**, and
-**converter-to-pool**. A resource connection whose `originId` equals `targetId`
+The seven valid M1 resource-connection endpoint pairs are **source-to-pool**,
+**pool-to-drain**, **pool-to-pool**, **pool-to-converter**,
+**converter-to-pool**, **pool-to-delay**, and **delay-to-pool**. A resource
+connection whose `originId` equals `targetId`
 is a rejected self-loop. The valid endpoint/label combinations are:
 
 - **source-to-pool:** `label` must be a non-negative integer string matching
@@ -654,6 +712,11 @@ is a rejected self-loop. The valid endpoint/label combinations are:
 - **pool-to-converter** and **converter-to-pool:** `label` must be a
   non-negative integer string matching `^(0|[1-9][0-9]*)$` or a dice form;
   `"all"` is invalid on converter connections.
+- **pool-to-delay:** `label` must be a fixed non-negative integer string
+  matching `^(0|[1-9][0-9]*)$`; `"all"` and dice labels are invalid.
+- **delay-to-pool:** `label` must be a fixed positive integer string matching
+  `^([1-9][0-9]*)$`; this is the delay duration in steps, not a flow rate.
+  `"all"`, dice labels, and `"0"` are invalid.
 
 For schema implementation, the copy-pasteable broad M1 label pattern is
 `^(0|[1-9][0-9]*|all|([1-9][0-9]*)?D([1-9][0-9]*)?)$`. JSON Schema owns the
@@ -664,10 +727,12 @@ match one of the valid endpoint pairs, self-loops are rejected, `"all"` must be
 rejected unless the resolved endpoint pair is a drain or pool-to-pool pull, bare
 dice labels with no explicit faces require top-level `defaultDie`, each pool may
 have **at most one** outbound pull resource connection (pool-to-drain,
-pool-to-pool, or pool-to-converter), each capacity pool may have **at most one**
-inbound resource connection, each converter must have exactly one inbound
-pool-to-converter connection and exactly one outbound converter-to-pool
-connection, and initial resources must not exceed declared capacity.
+pool-to-pool, pool-to-converter, or pool-to-delay), each capacity pool may have
+**at most one** inbound resource connection, each converter must have exactly one
+inbound pool-to-converter connection and exactly one outbound converter-to-pool
+connection, each delay must have exactly one inbound pool-to-delay connection
+and exactly one outbound delay-to-pool connection, and initial resources must not
+exceed declared capacity.
 
 ### State connection (M1 subset)
 
@@ -739,10 +804,11 @@ M1 accepts the following topology family:
 - one or more `pool` nodes;
 - zero or more `drain` nodes;
 - zero or more `converter` nodes;
+- zero or more `delay` nodes;
 - zero or more `endCondition` nodes;
 - zero or more passive `register` nodes;
 - every `resource` connection is source-to-pool, pool-to-drain, pool-to-pool,
-  pool-to-converter, or converter-to-pool;
+  pool-to-converter, converter-to-pool, pool-to-delay, or delay-to-pool;
 - every `state` connection is pool-to-source activator, pool-to-automatic-drain
   activator, pool-to-passive-drain trigger, pool-to-endCondition,
   pool-to-register input binding, register-to-source activator,
@@ -757,14 +823,16 @@ M1 accepts the following topology family:
   resource connections;
 - every `converter` has exactly one inbound pool-to-converter connection and
   exactly one outbound converter-to-pool connection;
+- every `delay` has exactly one inbound pool-to-delay connection and exactly one
+  outbound delay-to-pool connection;
 - every `endCondition` has exactly one inbound state activator and no other
   connections;
 - every `register` has one inbound pool-to-register state connection per
   declared formula variable, each labelled by a distinct input letter, and at
   least one outbound condition activator to a source, automatic drain, or
   endCondition;
-- every `pool` may have any number of inbound source-to-pool or pool-to-pool
-  or converter-to-pool connections unless it declares capacity;
+- every `pool` may have any number of inbound source-to-pool, pool-to-pool,
+  converter-to-pool, or delay-to-pool connections unless it declares capacity;
 - every pool with `capacity` may have at most one inbound resource connection;
 - every `pool` may have at most one outbound pull connection;
 - every trigger origin pool has exactly one inbound fixed-integer pool-to-pool
@@ -781,8 +849,10 @@ literal `"all"`, a non-negative integer string matching `^(0|[1-9][0-9]*)$`, or
 a dice form matching `([1-9][0-9]*)?D([1-9][0-9]*)?` (no leading zeros; no sign;
 no fraction). Implementors parse an integer label to obtain the fixed rate `r`;
 `"all"` means the full start-of-step snapshot available at the origin pool and
-is valid for pull connections. Dice labels are valid on every supported endpoint
-pair. Source-to-pool `"all"` is invalid. This deliberately
+is valid only for pool-to-drain and pool-to-pool pull connections. Dice labels
+are valid on supported non-delay endpoint pairs. Delay input/output labels are
+fixed integers only, and delay output steps must be positive. Source-to-pool
+`"all"` is invalid. This deliberately
 matches the canonical raw-text `label` field in `04`/`05`/`10` and **reserves the
 seam** where a future `sim-expression` grammar widens the label to full
 expressions. Moving from string→number later would be a breaking schema change,
@@ -1087,8 +1157,8 @@ end-condition id:
 ```
 
 - `series` is keyed by **exactly** the diagram's `showInChart` nodes — no more,
-  no less. For tap & bucket and bathtub fixtures, only pools can appear in
-  `series`; a `source`, `drain`, `converter`, or `endCondition` has no series.
+  no less. Pools, delays, and passive registers may appear when charted; a
+  `source`, `drain`, `converter`, or `endCondition` has no series.
 - For an unterminated run, each array carries the **`N + 1`**
   step-0-baseline entries (indices `0..run.steps`), per §1.
 - For a run terminated by an end condition at step `k <= N`, each array carries
@@ -1138,17 +1208,18 @@ fixtures.
 ## Scope guard
 
 If any proposed M1 work would introduce another node type beyond `source`,
-`pool`, `drain`, `converter`, and `endCondition`; another flow-rate label form
-beyond non-negative integer strings, `"all"`, and dice; state labels beyond
-comparisons and the admitted signed modifier labels; multi-inbound capacity
-contention; additional colors; state connections beyond pool-origin activators
-targeting sources, drains, or endConditions and pool-origin label/node
-modifiers; activators that gate converters or pools; activator origins beyond
-pools; triggers (`*`/`!`); interval (`+xi`) or percentage (`+x%`) modifiers;
-decimal modifiers such as `-0.3`; modifiers on dice or `"all"` rates;
-negative-value pool semantics; modifier chaining; non-pool modifier origins;
-non-dice random behavior; `endedBy`; or batch end-condition aggregation, it does
-**not** belong to M1 — drop it. The surface grows one small behavior slice at a
-time, in lockstep with the engine that implements it, so the conformance suite
-stays green and meaningful. Changes to anything pinned in this document require
-a deliberate edit plus a schema/behavior changelog entry.
+`pool`, `drain`, `converter`, `delay`, `endCondition`, and `register`; another
+flow-rate label form beyond non-negative integer strings, `"all"`, and dice;
+state labels beyond comparisons, triggers, register inputs, and the admitted
+signed modifier labels; multi-inbound capacity contention; additional colors;
+state connections beyond the endpoint pairs listed in §3; activators that gate
+converters, pools, registers, or delays; delay-as-state-connection-origin;
+random or dynamically modified delay durations; queue, gate, trader, or color
+semantics; interval (`+xi`) or percentage (`+x%`) modifiers; decimal modifiers
+such as `-0.3`; modifiers on dice or `"all"` rates; negative-value pool
+semantics; modifier chaining; non-pool modifier origins; `endedBy`; or batch
+end-condition aggregation, it does **not** belong to M1 — drop it. The surface
+grows one small behavior slice at a time, in lockstep with the engine that
+implements it, so the conformance suite stays green and meaningful. Changes to
+anything pinned in this document require a deliberate edit plus a schema/behavior
+changelog entry.

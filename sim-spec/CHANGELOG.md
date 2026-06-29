@@ -30,6 +30,31 @@ backward-compatible for existing diagrams, and note the bump in the entry.
 
 ---
 
+## [Delay increment] — 2026-06-29
+
+### Additive automatic delay node extension (`version: 1`)
+
+- **Schema:** added `type: "delay"` nodes with required
+  `activationMode: "automatic"`, optional `label`, no `resources`/`capacity`,
+  and boolean `showInChart` for the delay's in-process count. Existing
+  version-1 diagrams keep their meaning, so the schema still uses `version: 1`.
+- **Connections/validation:** added `pool → delay` and `delay → pool` resource
+  endpoint pairs. `validate` requires each delay to have exactly one inbound
+  pool input and one outbound pool output, rejects `"all"` and dice labels on
+  delay inputs and outputs, and rejects non-positive delay output steps.
+- **Behavior:** delays carry a run-local per-cohort buffer initialized empty.
+  Each step admits up to the fixed input rate from the origin pool snapshot,
+  releases the cohort admitted exactly `d` steps earlier at commit, drops
+  releases that exceed output-pool capacity, advances the delay clock once per
+  committed step, and records charted delay values as in-process counts.
+- **Fixtures:** added `delay-parallel-pipeline`, whose frozen series are
+  `inbox = [5, 4, 3, 2, 1, 0, 0, 0, 0]`,
+  `dly = [0, 1, 2, 3, 3, 3, 2, 1, 0]`, and
+  `outbox = [0, 0, 0, 0, 1, 2, 3, 4, 5]`.
+- **Deferrals:** no random or modifier-driven delay durations, no additional
+  delay activation modes, no delay state-origin semantics, and no queue/gate/
+  trader work in this increment.
+
 ## [Modifier increment] — 2026-06-28
 
 ### Additive label and node modifier extension (`version: 1`)
