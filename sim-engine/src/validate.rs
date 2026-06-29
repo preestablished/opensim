@@ -331,6 +331,110 @@ fn nonzero_decimal_without_leading_zero(value: &str) -> bool {
     matches!(chars.next(), Some('1'..='9')) && chars.all(|c| c.is_ascii_digit())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // Used by the follow-on endpoint-validation bead; tests pin behavior now.
+pub(crate) enum StateConnectionClassification {
+    ConditionActivator {
+        origin_pool_id: String,
+        target_node_id: String,
+    },
+    NodeModifier {
+        origin_pool_id: String,
+        target_pool_id: String,
+    },
+    LabelModifier {
+        origin_pool_id: String,
+        target_connection_id: String,
+    },
+}
+
+#[allow(dead_code)] // Used by the follow-on endpoint-validation bead; tests pin behavior now.
+pub(crate) fn classify_state_connection(
+    diagram: &Diagram,
+    connection: &crate::model::Connection,
+) -> Result<StateConnectionClassification, String> {
+    if connection.kind != ConnectionKind::State {
+        return Err(format!(
+            "connection {}: expected state connection, got resource",
+            connection.id
+        ));
+    }
+
+    let origin = diagram
+        .nodes
+        .iter()
+        .find(|node| node.id() == connection.origin_id);
+    let Some(origin) = origin else {
+        return Err(format!(
+            "connection {}: originId '{}' references no node",
+            connection.id, connection.origin_id
+        ));
+    };
+    if !origin.is_pool() {
+        return Err(format!(
+            "connection {}: state origin '{}' must be a pool",
+            connection.id, connection.origin_id
+        ));
+    }
+
+    if let Some(target_node) = diagram
+        .nodes
+        .iter()
+        .find(|node| node.id() == connection.target_id)
+    {
+        if target_node.is_source() || target_node.is_drain() || target_node.is_end_condition() {
+            crate::condition::resolve_condition(&connection.label, 0).map_err(|err| {
+                format!(
+                    "connection {}: condition label {:?} is not resolvable: {err}",
+                    connection.id, connection.label
+                )
+            })?;
+            return Ok(StateConnectionClassification::ConditionActivator {
+                origin_pool_id: connection.origin_id.clone(),
+                target_node_id: connection.target_id.clone(),
+            });
+        }
+
+        if target_node.is_pool() {
+            crate::modifier::resolve_modifier(&connection.label).map_err(|err| {
+                format!(
+                    "connection {}: modifier label {:?} is not resolvable: {err}",
+                    connection.id, connection.label
+                )
+            })?;
+            return Ok(StateConnectionClassification::NodeModifier {
+                origin_pool_id: connection.origin_id.clone(),
+                target_pool_id: connection.target_id.clone(),
+            });
+        }
+
+        return Err(format!(
+            "connection {}: state endpoint pair '{} -> {}' is not supported in M1",
+            connection.id, connection.origin_id, connection.target_id
+        ));
+    }
+
+    if diagram.connections.iter().any(|candidate| {
+        candidate.kind == ConnectionKind::Resource && candidate.id == connection.target_id
+    }) {
+        crate::modifier::resolve_modifier(&connection.label).map_err(|err| {
+            format!(
+                "connection {}: modifier label {:?} is not resolvable: {err}",
+                connection.id, connection.label
+            )
+        })?;
+        return Ok(StateConnectionClassification::LabelModifier {
+            origin_pool_id: connection.origin_id.clone(),
+            target_connection_id: connection.target_id.clone(),
+        });
+    }
+
+    Err(format!(
+        "connection {}: targetId '{}' references no node or resource connection",
+        connection.id, connection.target_id
+    ))
+}
+
 /// Enforce that every node id is unique.
 ///
 /// JSON Schema cannot express cross-element uniqueness, so a diagram with two
@@ -639,6 +743,76 @@ mod tests {
             state_conn("gate_drain_again", "pool", "drain", "1"),
         ]);
         assert!(check_endpoints(&d).is_ok());
+    }
+
+    #[test]
+    fn state_classifier_distinguishes_condition_and_modifier_targets() {
+        let d = endpoint_diagram(vec![
+            endpoint_conn("grow", "src", "pool", "1"),
+            state_conn("gate_source", "pool", "src", ">=1"),
+            state_conn("node_mod", "pool", "other_pool", "+2"),
+            state_conn("label_mod", "pool", "grow", "+1"),
+        ]);
+
+        assert_eq!(
+            classify_state_connection(&d, &d.connections[1]).unwrap(),
+            StateConnectionClassification::ConditionActivator {
+                origin_pool_id: "pool".to_string(),
+                target_node_id: "src".to_string()
+            }
+        );
+        assert_eq!(
+            classify_state_connection(&d, &d.connections[2]).unwrap(),
+            StateConnectionClassification::NodeModifier {
+                origin_pool_id: "pool".to_string(),
+                target_pool_id: "other_pool".to_string()
+            }
+        );
+        assert_eq!(
+            classify_state_connection(&d, &d.connections[3]).unwrap(),
+            StateConnectionClassification::LabelModifier {
+                origin_pool_id: "pool".to_string(),
+                target_connection_id: "grow".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn state_classifier_uses_target_context_for_label_grammar() {
+        let condition_on_pool =
+            endpoint_diagram(vec![state_conn("bad", "pool", "other_pool", ">=1")]);
+        let err = classify_state_connection(&condition_on_pool, &condition_on_pool.connections[0])
+            .unwrap_err();
+        assert!(err.contains("modifier label"), "got: {err}");
+
+        let modifier_on_source = endpoint_diagram(vec![state_conn("bad", "pool", "src", "+1")]);
+        let err =
+            classify_state_connection(&modifier_on_source, &modifier_on_source.connections[0])
+                .unwrap_err();
+        assert!(err.contains("condition label"), "got: {err}");
+    }
+
+    #[test]
+    fn state_classifier_does_not_resolve_ambiguous_target_to_connection() {
+        let d = Diagram {
+            version: 1,
+            id: None,
+            name: None,
+            default_die: None,
+            nodes: vec![source("src"), pool("pool"), pool("grow")],
+            connections: vec![
+                endpoint_conn("grow", "src", "pool", "1"),
+                state_conn("mod", "pool", "grow", "+1"),
+            ],
+        };
+
+        assert_eq!(
+            classify_state_connection(&d, &d.connections[1]).unwrap(),
+            StateConnectionClassification::NodeModifier {
+                origin_pool_id: "pool".to_string(),
+                target_pool_id: "grow".to_string()
+            }
+        );
     }
 
     #[test]
