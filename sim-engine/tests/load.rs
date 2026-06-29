@@ -435,6 +435,25 @@ fn rejects_node_modifier_chaining() {
 }
 
 #[test]
+fn allows_condition_activator_from_node_modified_pool() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "a", "type": "pool", "resources": { "default": 0 } },
+        { "id": "b", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "feed_a", "kind": "resource", "originId": "src", "targetId": "a", "label": "1" },
+        { "id": "mod_b", "kind": "state", "originId": "a", "targetId": "b", "label": "+1" },
+        { "id": "activate_src", "kind": "state", "originId": "b", "targetId": "src", "label": ">=1" }
+      ]
+    }"#;
+
+    load(diagram).expect("condition activator from a node-modified pool remains valid");
+}
+
+#[test]
 fn rejects_end_condition_with_resources() {
     let diagram = r#"{
       "version": 1,

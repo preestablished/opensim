@@ -84,6 +84,7 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
     let mut end_condition_other = BTreeMap::<&str, usize>::new();
     let mut modifier_seen = false;
     let mut node_modifier_targets = BTreeSet::<String>::new();
+    let mut modifier_connection_origins = BTreeMap::<String, String>::new();
 
     for node in &diagram.nodes {
         match node {
@@ -138,6 +139,7 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                 }
                 Ok(StateConnectionClassification::NodeModifier { target_pool_id, .. }) => {
                     modifier_seen = true;
+                    modifier_connection_origins.insert(c.id.clone(), c.origin_id.clone());
                     node_modifier_targets.insert(target_pool_id);
                 }
                 Ok(StateConnectionClassification::LabelModifier {
@@ -145,6 +147,7 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                     ..
                 }) => {
                     modifier_seen = true;
+                    modifier_connection_origins.insert(c.id.clone(), c.origin_id.clone());
                     let target_connection = diagram
                         .connections
                         .iter()
@@ -288,7 +291,10 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
     }
 
     for c in &diagram.connections {
-        if c.kind == ConnectionKind::State && node_modifier_targets.contains(&c.origin_id) {
+        if modifier_connection_origins
+            .get(&c.id)
+            .is_some_and(|origin_id| node_modifier_targets.contains(origin_id))
+        {
             violations.push(format!(
                 "connection {}: modifier chaining is not supported in M1",
                 c.id
