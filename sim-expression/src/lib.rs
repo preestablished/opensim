@@ -2,8 +2,9 @@
 //!
 //! The label and expression engine for the node-based resource-economy
 //! simulation platform. It turns connection *labels* (small strings such as
-//! `"2"`, `"13"`, or `">=4"`) into deterministic flow rates or activator
-//! condition results that the simulation engine consumes.
+//! `"2"`, `"13"`, `">=4"`, or `"+1/3"`) into deterministic flow rates,
+//! activator condition results, or parsed state-connection modifiers that the
+//! simulation engine consumes.
 //!
 //! ## Architecture
 //!
@@ -34,12 +35,15 @@
 //!     -> Result<FlowRate, LabelError>;
 //!
 //! fn evaluate_condition(label: &str, value: i64) -> Result<bool, LabelError>;
+//!
+//! fn evaluate_modifier(label: &str) -> Result<Modifier, LabelError>;
 //! ```
 //!
-//! plus the [`FlowRate`] return type, [`Environment`] and [`Rng`] traits, and
-//! the [`LabelError`] error type. Condition evaluation is deterministic and
-//! does not take an environment or RNG; the engine supplies the origin node's
-//! current integer value as `value`.
+//! plus the [`FlowRate`] and [`Modifier`] return types, [`Environment`] and
+//! [`Rng`] traits, and the [`LabelError`] error type. Condition and modifier
+//! evaluation are deterministic and do not take an environment or RNG; the
+//! engine supplies the origin node's current integer value as `value` for
+//! conditions.
 //!
 //! ## Current label scope
 //!
@@ -57,15 +61,31 @@
 //! [`FlowRate::Fixed(N)`](FlowRate::Fixed) for flow rates and `value == N` for
 //! conditions.
 //!
+//! The crate also implements state-connection modifier labels via
+//! [`evaluate_modifier`]: `+`, `-`, `+N`, `-N`, `+N/D`, and `-N/D`. Evaluation
+//! returns a parsed [`Modifier`] with a signed numerator and positive
+//! denominator; `sim-expression` does not apply modifier semantics to resource
+//! values. Downstream `sim-engine` consumes the parsed numerator/denominator and
+//! applies the domain meaning.
+//!
+//! ```
+//! use sim_expression::{evaluate_modifier, Modifier};
+//!
+//! assert_eq!(
+//!     evaluate_modifier("+1/3"),
+//!     Ok(Modifier { numerator: 1, denominator: 3 })
+//! );
+//! ```
+//!
 //! Every other grammar form (intervals, multipliers, percentages, ranges,
-//! modifiers, triggers, the function library, register formulas) and any WASM
-//! build are deferred to later milestones and are added one form at a time.
+//! triggers, the function library, register formulas) and any WASM build are
+//! deferred to later milestones and are added one form at a time.
 //!
 //! Evaluation is deterministic given the injected [`Environment`] and [`Rng`]
 //! stream. Fixed-integer and `all` forms use neither input and consume no RNG
 //! draws. Dice forms draw from [`Rng`], and bare `D`/`yD` also reads
 //! [`Environment::default_die`]. Conditions are pure functions of `(label,
-//! value)`.
+//! value)`. Modifiers are pure parses of `label`.
 
 // --- Module declarations -------------------------------------------------
 //
@@ -88,5 +108,5 @@ pub mod rng;
 // promoted from plain `code` spans back to intra-doc links.
 pub use env::Environment; // sim-expression-5qm
 pub use error::LabelError; // sim-expression-5b9
-pub use eval::{evaluate_condition, evaluate_flow_rate, FlowRate}; // sim-expression-d13 / sim-expression-hxq.3
+pub use eval::{evaluate_condition, evaluate_flow_rate, evaluate_modifier, FlowRate, Modifier}; // sim-expression-d13 / sim-expression-hxq.3 / sim-expression-b8p.7
 pub use rng::Rng; // sim-expression-5qm
