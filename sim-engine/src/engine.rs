@@ -121,7 +121,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             .cmp(right_conn.origin_id.as_bytes())
             .then_with(|| left_conn.id.as_bytes().cmp(right_conn.id.as_bytes()))
     });
-    let (_modifier_bindings, _evolving_label_rates) = build_modifier_bindings(diagram)?;
+    let (_modifier_bindings, evolving_label_rates) = build_modifier_bindings(diagram)?;
     let converter_outputs: BTreeMap<String, String> = diagram
         .connections
         .iter()
@@ -191,7 +191,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             if resource_connection_is_inhibited(conn, &node_states, &inhibited) {
                 continue;
             }
-            let rate = resolve_flow_rate(&conn.label, &env, &mut rng)?;
+            let rate = resource_flow_rate(conn, &evolving_label_rates, &env, &mut rng)?;
             match node_states.get(conn.origin_id.as_str()) {
                 Some(NodeState::Source(s)) => {
                     let requested = match rate {
@@ -485,6 +485,18 @@ fn parse_canonical_fixed_rate(label: &str) -> Result<i64, EngineError> {
 fn nonzero_decimal_without_leading_zero(value: &str) -> bool {
     let mut chars = value.chars();
     matches!(chars.next(), Some('1'..='9')) && chars.all(|c| c.is_ascii_digit())
+}
+
+fn resource_flow_rate(
+    conn: &crate::model::Connection,
+    evolving_label_rates: &BTreeMap<String, i64>,
+    env: &SnapshotEnv<'_>,
+    rng: &mut impl Rng,
+) -> Result<FlowRate, EngineError> {
+    match evolving_label_rates.get(conn.id.as_str()) {
+        Some(rate) => Ok(FlowRate::Fixed((*rate).max(0))),
+        None => resolve_flow_rate(conn.label.as_str(), env, rng),
+    }
 }
 
 fn activators_by_target(
@@ -846,6 +858,56 @@ mod tests {
                 "got: {v:?}"
             ),
             other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn targeted_resource_rate_uses_evolving_rate_without_resolving_label() {
+        let conn = crate::model::Connection {
+            id: "target".to_string(),
+            kind: ConnectionKind::Resource,
+            origin_id: "src".to_string(),
+            target_id: "pool".to_string(),
+            label: "D".to_string(),
+        };
+        let snapshot = BTreeMap::new();
+        let env = SnapshotEnv::new(&snapshot, None);
+        let mut rng = SeededRng::new(0);
+        let mut rates = BTreeMap::new();
+        rates.insert("target".to_string(), 7);
+
+        match resource_flow_rate(&conn, &rates, &env, &mut rng).unwrap() {
+            FlowRate::Fixed(rate) => assert_eq!(rate, 7),
+            other => panic!("expected fixed evolving rate, got: {other:?}"),
+        }
+
+        rates.insert("target".to_string(), -3);
+        match resource_flow_rate(&conn, &rates, &env, &mut rng).unwrap() {
+            FlowRate::Fixed(rate) => assert_eq!(rate, 0),
+            other => panic!("expected clamped fixed evolving rate, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_targeted_resource_rate_uses_existing_flow_resolution() {
+        let conn = crate::model::Connection {
+            id: "dice".to_string(),
+            kind: ConnectionKind::Resource,
+            origin_id: "src".to_string(),
+            target_id: "pool".to_string(),
+            label: "D".to_string(),
+        };
+        let snapshot = BTreeMap::new();
+        let env_without_default = SnapshotEnv::new(&snapshot, None);
+        let mut rng = SeededRng::new(0);
+        let rates = BTreeMap::new();
+        let err = resource_flow_rate(&conn, &rates, &env_without_default, &mut rng).unwrap_err();
+        assert!(matches!(err, EngineError::Flow(_)), "got: {err:?}");
+
+        let env_with_default = SnapshotEnv::new(&snapshot, Some(6));
+        match resource_flow_rate(&conn, &rates, &env_with_default, &mut rng).unwrap() {
+            FlowRate::Fixed(rate) => assert_eq!(rate, 2),
+            other => panic!("expected resolved dice fixed rate, got: {other:?}"),
         }
     }
 
