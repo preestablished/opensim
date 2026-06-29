@@ -33,7 +33,7 @@ use crate::env::SnapshotEnv;
 use crate::error::EngineError;
 use crate::flow::resolve_flow_rate;
 use crate::model::{ConnectionKind, Diagram, OverflowAction};
-use crate::modifier::resolve_modifier;
+use crate::modifier::{apply_modifier, resolve_modifier};
 use crate::nodes::NodeState;
 use crate::result::{BatchResult, RunRecorder, RunResult};
 use crate::rng::SeededRng;
@@ -121,7 +121,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             .cmp(right_conn.origin_id.as_bytes())
             .then_with(|| left_conn.id.as_bytes().cmp(right_conn.id.as_bytes()))
     });
-    let (_modifier_bindings, evolving_label_rates) = build_modifier_bindings(diagram)?;
+    let (modifier_bindings, mut evolving_label_rates) = build_modifier_bindings(diagram)?;
     let converter_outputs: BTreeMap<String, String> = diagram
         .connections
         .iter()
@@ -319,7 +319,17 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             }
         }
 
-        // Record each charted node's committed value.
+        let pool_deltas = pool_deltas_after_commit(&node_states, &snapshot);
+        apply_post_commit_modifiers(
+            &modifier_bindings,
+            &pool_deltas,
+            &mut node_states,
+            &mut evolving_label_rates,
+        )?;
+
+        // Record each charted node after resource commit and post-commit modifiers.
+        // End conditions are checked immediately after this and therefore observe
+        // the same values recorded for the step.
         for id in &charted_ids {
             recorder.record(id, charted_value(&node_states, id));
         }
@@ -485,6 +495,89 @@ fn parse_canonical_fixed_rate(label: &str) -> Result<i64, EngineError> {
 fn nonzero_decimal_without_leading_zero(value: &str) -> bool {
     let mut chars = value.chars();
     matches!(chars.next(), Some('1'..='9')) && chars.all(|c| c.is_ascii_digit())
+}
+
+fn pool_deltas_after_commit(
+    states: &BTreeMap<String, NodeState>,
+    snapshot: &BTreeMap<String, u64>,
+) -> BTreeMap<String, i64> {
+    states
+        .iter()
+        .filter_map(|(id, state)| match state {
+            NodeState::Pool(pool) => Some((
+                id.clone(),
+                saturating_signed_delta(
+                    pool.value(),
+                    snapshot.get(id.as_str()).copied().unwrap_or(0),
+                ),
+            )),
+            NodeState::Source(_)
+            | NodeState::Drain(_)
+            | NodeState::Converter(_)
+            | NodeState::EndCondition(_) => None,
+        })
+        .collect()
+}
+
+fn saturating_signed_delta(after: u64, before: u64) -> i64 {
+    let delta = i128::from(after) - i128::from(before);
+    delta.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
+fn apply_post_commit_modifiers(
+    modifier_bindings: &[ModifierBinding],
+    pool_deltas: &BTreeMap<String, i64>,
+    node_states: &mut BTreeMap<String, NodeState>,
+    evolving_label_rates: &mut BTreeMap<String, i64>,
+) -> Result<(), EngineError> {
+    let mut node_deltas = BTreeMap::<String, i64>::new();
+    let mut label_deltas = BTreeMap::<String, i64>::new();
+
+    for binding in modifier_bindings {
+        let delta_s = pool_deltas
+            .get(binding.origin_pool_id.as_str())
+            .copied()
+            .unwrap_or(0);
+        let delta = apply_modifier(binding.modifier, delta_s)?;
+        match binding.target_kind {
+            ModifierTargetKind::Node => {
+                checked_add_modifier_delta(&mut node_deltas, binding.target_id.as_str(), delta)?
+            }
+            ModifierTargetKind::Label => {
+                checked_add_modifier_delta(&mut label_deltas, binding.target_id.as_str(), delta)?
+            }
+        }
+    }
+
+    for (target_id, delta) in node_deltas {
+        if let Some(NodeState::Pool(pool)) = node_states.get_mut(target_id.as_str()) {
+            pool.apply_modifier_delta(delta);
+        }
+    }
+    for (target_id, delta) in label_deltas {
+        let rate = evolving_label_rates.entry(target_id.clone()).or_default();
+        *rate = rate.checked_add(delta).ok_or_else(|| {
+            EngineError::ModifierApplication(format!(
+                "label modifier rate for connection {target_id:?} overflows i64"
+            ))
+        })?;
+    }
+
+    Ok(())
+}
+
+fn checked_add_modifier_delta(
+    deltas: &mut BTreeMap<String, i64>,
+    target_id: &str,
+    delta: i64,
+) -> Result<(), EngineError> {
+    let accumulated = deltas.entry(target_id.to_string()).or_default();
+    *accumulated = accumulated.checked_add(delta).ok_or_else(|| {
+        EngineError::ModifierApplication(format!(
+            "modifier delta for target {target_id:?} overflows i64"
+        ))
+    })?;
+    Ok(())
 }
 
 fn resource_flow_rate(

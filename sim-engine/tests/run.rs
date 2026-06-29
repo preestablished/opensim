@@ -494,6 +494,164 @@ fn dice_draw_order_mixed_is_global_across_endpoint_categories() {
 }
 
 #[test]
+fn node_modifier_integer_matches_sim_spec_golden() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/node-modifier-integer.json");
+    assert_eq!(run_fixture(FIXTURE), fixture_expect(FIXTURE));
+}
+
+#[test]
+fn node_modifier_fractional_matches_sim_spec_golden() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/node-modifier-fractional.json");
+    assert_eq!(run_fixture(FIXTURE), fixture_expect(FIXTURE));
+}
+
+#[test]
+fn engine_of_growth_label_modifier_matches_sim_spec_golden() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/engine-of-growth.json");
+    assert_eq!(run_fixture(FIXTURE), fixture_expect(FIXTURE));
+}
+
+#[test]
+fn zero_delta_origin_causes_no_modifier_effect() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "idle", "type": "pool", "resources": { "default": 0 } },
+            { "id": "target", "type": "pool", "showInChart": true, "resources": { "default": 5 } }
+          ],
+          "connections": [
+            { "id": "mod", "kind": "state", "originId": "idle", "targetId": "target", "label": "+3" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let result = run(&diagram, params("quick", 0, 3)).unwrap();
+    assert_eq!(result.series()["target"], vec![5, 5, 5, 5]);
+}
+
+#[test]
+fn negative_label_rate_moves_zero_then_recovers_signed_state() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "gate_src", "type": "source", "activationMode": "automatic" },
+            { "id": "gate", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "ctrl_src", "type": "source", "activationMode": "automatic" },
+            { "id": "ctrl", "type": "pool", "showInChart": true, "resources": { "default": 2 } },
+            { "id": "ctrl_drain", "type": "drain", "activationMode": "automatic" },
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "p", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "fill_gate", "kind": "resource", "originId": "gate_src", "targetId": "gate", "label": "1" },
+            { "id": "activate_ctrl_src", "kind": "state", "originId": "gate", "targetId": "ctrl_src", "label": ">=1" },
+            { "id": "activate_ctrl_drain", "kind": "state", "originId": "gate", "targetId": "ctrl_drain", "label": "<=0" },
+            { "id": "fill_ctrl", "kind": "resource", "originId": "ctrl_src", "targetId": "ctrl", "label": "3" },
+            { "id": "empty_ctrl", "kind": "resource", "originId": "ctrl", "targetId": "ctrl_drain", "label": "all" },
+            { "id": "grow", "kind": "resource", "originId": "src", "targetId": "p", "label": "1" },
+            { "id": "mod_grow", "kind": "state", "originId": "ctrl", "targetId": "grow", "label": "+1" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let result = run(&diagram, params("quick", 0, 4)).unwrap();
+    assert_eq!(result.series()["ctrl"], vec![2, 0, 3, 6, 9]);
+    assert_eq!(
+        result.series()["p"],
+        vec![0, 1, 1, 3, 8],
+        "step 2 uses clamped zero from a negative signed rate, then later steps recover"
+    );
+}
+
+#[test]
+fn end_conditions_observe_post_modifier_recorded_value() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "origin", "type": "pool", "resources": { "default": 0 } },
+            { "id": "target", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "done", "type": "endCondition" }
+          ],
+          "connections": [
+            { "id": "fill", "kind": "resource", "originId": "src", "targetId": "origin", "label": "1" },
+            { "id": "mod_target", "kind": "state", "originId": "origin", "targetId": "target", "label": "+2" },
+            { "id": "stop", "kind": "state", "originId": "target", "targetId": "done", "label": ">=2" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let result = run(&diagram, params("quick", 0, 5)).unwrap();
+    assert_eq!(result.series()["target"], vec![0, 2]);
+    assert_eq!(result.end_condition_id(), Some("done"));
+}
+
+#[test]
+fn multiple_modifiers_sum_deterministically_at_public_run_surface() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "origin", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "target", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "out", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "feed_origin", "kind": "resource", "originId": "src", "targetId": "origin", "label": "1" },
+            { "id": "feed_out", "kind": "resource", "originId": "src", "targetId": "out", "label": "1" },
+            { "id": "z_node_plus_two", "kind": "state", "originId": "origin", "targetId": "target", "label": "+2" },
+            { "id": "a_node_minus_one", "kind": "state", "originId": "origin", "targetId": "target", "label": "-1" },
+            { "id": "z_label_plus_two", "kind": "state", "originId": "origin", "targetId": "feed_out", "label": "+2" },
+            { "id": "a_label_minus_one", "kind": "state", "originId": "origin", "targetId": "feed_out", "label": "-1" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let result = run(&diagram, params("quick", 0, 3)).unwrap();
+    assert_eq!(result.series()["origin"], vec![0, 1, 2, 3]);
+    assert_eq!(
+        result.series()["target"],
+        vec![0, 1, 2, 3],
+        "node modifiers sum to +1 per origin delta despite reversed ids"
+    );
+    assert_eq!(
+        result.series()["out"],
+        vec![0, 1, 3, 6],
+        "label modifiers sum to +1, affecting the next step's resource rate"
+    );
+}
+
+#[test]
+fn node_modifier_public_run_bypasses_target_capacity() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "origin", "type": "pool", "resources": { "default": 0 } },
+            { "id": "target", "type": "pool", "showInChart": true, "resources": { "default": 0 }, "capacity": 1 }
+          ],
+          "connections": [
+            { "id": "feed_origin", "kind": "resource", "originId": "src", "targetId": "origin", "label": "1" },
+            { "id": "mod_target", "kind": "state", "originId": "origin", "targetId": "target", "label": "+3" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let result = run(&diagram, params("quick", 0, 1)).unwrap();
+    assert_eq!(result.series()["target"], vec![0, 3]);
+}
+
+#[test]
 fn bathtub_output_is_identical_for_any_seed() {
     let diagram = load(BATHTUB_GROWTH).unwrap();
     let a = run(&diagram, params("quick", 0, 5)).unwrap();
@@ -815,6 +973,34 @@ fn multiple_run_with_activators_is_reproducible() {
     assert_eq!(
         batch,
         run_multiple(&diagram, multi_params(0, 8, 3)).unwrap()
+    );
+}
+
+#[test]
+fn multiple_run_with_modifiers_is_reproducible() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/engine-of-growth.json");
+    let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    let diagram = load_value(fixture["diagram"].clone()).unwrap();
+
+    let batch = run_multiple(&diagram, multi_params(0, 4, 3)).unwrap();
+    assert_eq!(
+        batch.matrix()["p"],
+        vec![
+            vec![0, 1, 3, 7, 15],
+            vec![0, 1, 3, 7, 15],
+            vec![0, 1, 3, 7, 15],
+        ]
+    );
+    assert_eq!(
+        batch,
+        run_multiple(&diagram, multi_params(0, 4, 3)).unwrap()
+    );
+    assert_eq!(
+        batch.matrix(),
+        run_multiple(&diagram, multi_params(u64::MAX, 4, 3))
+            .unwrap()
+            .matrix(),
+        "fixed-rate modifier batches are independent of the base seed"
     );
 }
 
