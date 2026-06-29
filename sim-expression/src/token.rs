@@ -65,7 +65,6 @@ pub(crate) enum Token {
     /// A signed state-connection modifier.
     ///
     /// The numerator carries the sign. The denominator is always positive.
-    #[allow(dead_code)]
     Modifier { numerator: i64, denominator: i64 },
 }
 
@@ -245,7 +244,6 @@ pub(crate) fn tokenize_condition(input: &str) -> Result<Vec<Token>, LabelError> 
 /// surrounding Unicode whitespace: `+`, `-`, `+N`, `-N`, `+N/D`, or `-N/D`.
 /// Numerator magnitudes must be `0` or have no leading zeros; denominators must
 /// be positive, have no leading zeros, and fit in `i64`.
-#[allow(dead_code)]
 pub(crate) fn tokenize_modifier(input: &str) -> Result<Vec<Token>, LabelError> {
     let label = input.trim();
     let mut chars = label.chars();
@@ -326,7 +324,6 @@ fn parse_u32_magnitude(lexeme: &str, context: &str) -> Result<u32, LabelError> {
     })
 }
 
-#[allow(dead_code)]
 fn parse_modifier_numerator(sign: char, lexeme: &str) -> Result<i64, LabelError> {
     let value = lexeme.parse::<u128>().map_err(|_| {
         LabelError::OutOfRange(format!(
@@ -356,7 +353,6 @@ fn parse_modifier_numerator(sign: char, lexeme: &str) -> Result<i64, LabelError>
     }
 }
 
-#[allow(dead_code)]
 fn parse_modifier_denominator(lexeme: &str) -> Result<i64, LabelError> {
     let value = lexeme.parse::<u128>().map_err(|_| {
         LabelError::OutOfRange(format!(
@@ -371,7 +367,6 @@ fn parse_modifier_denominator(lexeme: &str) -> Result<i64, LabelError> {
     Ok(value as i64)
 }
 
-#[allow(dead_code)]
 fn validate_modifier_magnitude(lexeme: &str, allow_zero: bool) -> Result<(), LabelError> {
     if lexeme.is_empty() || !lexeme.chars().all(|c| c.is_ascii_digit()) {
         return Err(LabelError::Parse(

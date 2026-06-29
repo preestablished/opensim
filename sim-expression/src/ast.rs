@@ -64,7 +64,6 @@ pub(crate) enum Expr {
     /// Signed state-connection modifier.
     ///
     /// The numerator carries the sign. The denominator is always positive.
-    #[allow(dead_code)]
     Modifier {
         /// The signed modifier numerator.
         numerator: i64,
