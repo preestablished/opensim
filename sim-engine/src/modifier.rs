@@ -15,6 +15,10 @@ pub fn resolve_modifier(label: &str) -> Result<Modifier, EngineError> {
 }
 
 /// Apply a parsed modifier to an origin pool's resource-commit delta.
+///
+/// Fractional fallback cases use integer division, which truncates toward zero.
+/// The two D3 anchors compare raw numerator/denominator pairs before fallback;
+/// parsed fractions are not reduced before application.
 pub fn apply_modifier(modifier: Modifier, delta_s: i64) -> Result<i64, EngineError> {
     if delta_s == 0 {
         return Ok(0);
@@ -152,6 +156,10 @@ mod tests {
 
     #[test]
     fn applies_raw_fractional_anchors() {
+        assert_eq!(
+            apply_modifier(resolve_modifier("-2/4").unwrap(), 1).unwrap(),
+            -2
+        );
         assert_eq!(
             apply_modifier(
                 Modifier {
