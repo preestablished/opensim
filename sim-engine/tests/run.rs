@@ -1094,6 +1094,21 @@ fn multiple_run_with_modifiers_is_reproducible() {
         batch,
         run_multiple(&diagram, multi_params(0, 4, 3)).unwrap()
     );
+
+    let seeds = [
+        0xe220_a839_7b1d_cdaf,
+        0x6e78_9e6a_a1b9_65f4,
+        0x06c4_5d18_8009_454f,
+    ];
+    let single_rows: Vec<Vec<i64>> = seeds
+        .into_iter()
+        .map(|seed| run(&diagram, params("quick", seed, 4)).unwrap().series()["p"].clone())
+        .collect();
+    assert_eq!(
+        batch.matrix()["p"],
+        single_rows,
+        "modifier batch rows must be ordinary quick runs for the derived seeds"
+    );
     assert_eq!(
         batch.matrix(),
         run_multiple(&diagram, multi_params(u64::MAX, 4, 3))
