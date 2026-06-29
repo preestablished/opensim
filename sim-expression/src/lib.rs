@@ -42,8 +42,7 @@
 //! plus the [`FlowRate`] and [`Modifier`] return types, [`Environment`] and
 //! [`Rng`] traits, and the [`LabelError`] error type. Condition and modifier
 //! evaluation are deterministic and do not take an environment or RNG; the
-//! engine supplies the origin node's current integer value as `value` for
-//! conditions.
+//! engine supplies the caller-chosen integer value as `value` for conditions.
 //!
 //! ## Current label scope
 //!
@@ -60,7 +59,7 @@
 //! therefore valid in both contexts but has context-specific meaning:
 //! [`FlowRate::Fixed(N)`](FlowRate::Fixed) for flow rates and `value == N` for
 //! conditions.
-//! Source and drain activators use this same condition entry point. The engine
+//! Source and drain activators use this same condition entry point. `sim-engine`
 //! supplies the controlling pool's start-of-step integer value and owns endpoint
 //! behavior such as target inhibition and conjunction across multiple
 //! activators; this crate only returns the boolean condition result.

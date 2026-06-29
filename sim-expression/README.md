@@ -127,7 +127,8 @@ Fixed-integer and `all` forms read **neither** at runtime. Dice forms draw from
 `Rng`; bare `D`/`yD` also read `Environment::default_die()`.
 
 Condition evaluation takes no injected interfaces. The engine supplies the
-origin node's current integer value directly as the `value` argument.
+caller-chosen integer value directly as the `value` argument. For source and
+drain activators, that value is the controlling pool's start-of-step snapshot.
 
 Modifier parsing also takes no injected interfaces. It returns the parsed
 numerator and denominator only; `sim-engine` applies the modifier semantics.
@@ -188,10 +189,10 @@ at the relevant engine call sites, then applies parsed modifier
 numerator/denominator values where state connections need them.
 
 For source and drain activators, `sim-expression` stops at
-`evaluate_condition(label, pool_value) -> bool`. `sim-engine` resolves state
-connections from pools to source/drain targets, supplies the start-of-step pool
-snapshot value, conjoins multiple activators, and inhibits the target node when
-any activator is false.
+`evaluate_condition(label, pool_value) -> Result<bool, LabelError>`.
+`sim-engine` resolves state connections from pools to source/drain targets,
+supplies the start-of-step pool snapshot value, conjoins multiple activators,
+and inhibits the target node when any activator is false.
 
 ## Building and testing
 
