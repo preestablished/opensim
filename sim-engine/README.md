@@ -1,9 +1,10 @@
 # sim-engine
 
-The deterministic headless simulation core for the node-based resource-economy platform. Milestone 1 runs a synchronous two-phase (snapshot → commit) step model over `source`, `pool`, and `drain` nodes: sources push into pools, drains pull from pool snapshots, and flow-rate labels are resolved by calling the sibling [`sim-expression`](../sim-expression) crate. The crate ships as a Rust library (`sim_engine`) plus a `sim-engine-adapter` binary that speaks sim-spec's JSON-in/JSON-out conformance contract (see [`../sim-spec/docs/contract-m1.md`](../sim-spec/docs/contract-m1.md)).
+The deterministic headless simulation core for the node-based resource-economy platform. Milestone 1 runs a synchronous step model over `source`, `pool`, `drain`, `converter`, and `endCondition` nodes with resource connections, state activators, and node/label modifiers. Flow-rate, condition, and modifier labels are resolved by calling the sibling [`sim-expression`](../sim-expression) crate. The crate ships as a Rust library (`sim_engine`) plus a `sim-engine-adapter` binary that speaks sim-spec's JSON-in/JSON-out conformance contract (see [`../sim-spec/docs/contract-m1.md`](../sim-spec/docs/contract-m1.md)).
 
 The engine and the `sim-engine-adapter` binary are implemented and pass the
-sim-spec tap & bucket and bathtub conformance fixtures. See
+shared sim-spec conformance fixtures covered by CI, including modifier fixtures.
+See
 [`CONTRIBUTING.md`](CONTRIBUTING.md) for the M1 architecture and growth
 discipline.
 

@@ -11,13 +11,12 @@
 //!    node and connection ids are unique — JSON Schema cannot express
 //!    cross-element uniqueness.
 //! 3. [`check_endpoints`] enforces the M1 referential constraints that pure JSON
-//!    Schema cannot express: every connection is `source -> pool`, `pool -> pool`,
-//!    `pool -> drain`, `pool -> converter`, or `converter -> pool`, `"all"` is
-//!    valid only on non-converter pulls, bare dice labels require `defaultDie`,
-//!    self-loops are rejected, capacity pools start below capacity, capacity
-//!    pools have at most one inbound resource connection, each pool has at most
-//!    one outbound pull connection, and each converter has exactly one inbound
-//!    and one outbound resource connection.
+//!    Schema cannot express: resource endpoint pairs, state activator endpoint
+//!    pairs, node and label modifier endpoint pairs, `"all"` placement, bare
+//!    dice `defaultDie` requirements, self-loop rejection, capacity constraints,
+//!    converter arity, end-condition arity, modifier-only node/connection id
+//!    disjointness, no modifier chaining, and fixed-integer-only label-modifier
+//!    targets.
 //!
 //! ## Vendored schema
 //!
@@ -64,13 +63,17 @@ pub fn validate_schema(diagram: &Value) -> Result<(), EngineError> {
 
 /// Enforce the M1 endpoint constraints: each resource connection must be
 /// `source -> pool`, `pool -> pool`, `pool -> drain`, `pool -> converter`, or
-/// `converter -> pool`; each state connection must be `pool -> source`,
-/// `pool -> drain`, or `pool -> endCondition`; `"all"` is valid only for
-/// non-converter pull connections; bare dice labels require `defaultDie`;
-/// self-loops are rejected; capacity pools must start within capacity and have
-/// at most one inbound resource connection; each pool can have at most one
-/// outbound pull resource connection; and each converter has exactly one inbound
-/// and one outbound resource connection.
+/// `converter -> pool`; each state connection must be a `pool`-origin
+/// activator (`pool -> source`, `pool -> drain`, `pool -> endCondition`), node
+/// modifier (`pool -> pool`), or label modifier (`pool -> resource connection`);
+/// `"all"` is valid only for non-converter pull connections; bare dice labels
+/// require `defaultDie`; self-loops are rejected; capacity pools must start
+/// within capacity and have at most one inbound resource connection; each pool
+/// can have at most one outbound pull resource connection; each converter has
+/// exactly one inbound and one outbound resource connection; modifier diagrams
+/// require node ids and connection ids to be disjoint; modifier chaining is not
+/// supported; and label modifiers may target only fixed-integer resource labels
+/// with integer modifier labels.
 ///
 /// Collects every violation (rather than failing on the first) so a malformed
 /// diagram reports all its endpoint problems at once.
@@ -385,7 +388,7 @@ fn fixed_integer_flow_label(label: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // Used by the follow-on endpoint-validation bead; tests pin behavior now.
+#[allow(dead_code)] // Kept visible to tests and endpoint-validation helpers.
 pub(crate) enum StateConnectionClassification {
     ConditionActivator {
         origin_pool_id: String,
@@ -401,7 +404,7 @@ pub(crate) enum StateConnectionClassification {
     },
 }
 
-#[allow(dead_code)] // Used by the follow-on endpoint-validation bead; tests pin behavior now.
+#[allow(dead_code)] // Kept visible to tests and endpoint-validation helpers.
 pub(crate) fn classify_state_connection(
     diagram: &Diagram,
     connection: &crate::model::Connection,
@@ -485,8 +488,8 @@ pub(crate) fn classify_state_connection(
                 connection.id, connection.label
             )
         })?;
-        // Classification only: follow-on endpoint validation must still enforce
-        // integer-only label modifiers and fixed-integer resource target labels.
+        // Classification only: check_endpoints still enforces integer-only
+        // label modifiers and fixed-integer resource target labels.
         return Ok(StateConnectionClassification::LabelModifier {
             origin_pool_id: connection.origin_id.clone(),
             target_connection_id: connection.target_id.clone(),
