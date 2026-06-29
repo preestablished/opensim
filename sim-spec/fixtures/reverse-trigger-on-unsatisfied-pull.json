@@ -1,0 +1,27 @@
+{
+  "name": "reverse trigger on unsatisfied pull",
+  "description": "A reverse trigger fires a passive drain only after the trigger origin's inbound pull is no longer fully satisfied.",
+  "diagram": {
+    "version": 1,
+    "name": "reverse trigger on unsatisfied pull",
+    "nodes": [
+      { "id": "r", "type": "pool", "label": "Reservoir", "showInChart": true, "resources": { "default": 5 } },
+      { "id": "m", "type": "pool", "label": "Meter", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "t", "type": "pool", "label": "Tank", "showInChart": true, "resources": { "default": 12 } },
+      { "id": "bleed", "type": "drain", "label": "Bleed", "activationMode": "passive" }
+    ],
+    "connections": [
+      { "id": "pull_rm", "kind": "resource", "originId": "r", "targetId": "m", "label": "1" },
+      { "id": "empty_t", "kind": "resource", "originId": "t", "targetId": "bleed", "label": "2" },
+      { "id": "trig", "kind": "state", "originId": "m", "targetId": "bleed", "label": "!" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 8 },
+  "expect": {
+    "series": {
+      "r": [5, 4, 3, 2, 1, 0, 0, 0, 0],
+      "m": [0, 1, 2, 3, 4, 5, 5, 5, 5],
+      "t": [12, 12, 12, 12, 12, 12, 10, 8, 6]
+    }
+  }
+}

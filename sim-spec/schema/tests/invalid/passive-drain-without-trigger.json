@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "passive drain without trigger",
+  "nodes": [
+    { "id": "tank", "type": "pool", "resources": { "default": 5 } },
+    { "id": "bleed", "type": "drain", "activationMode": "passive" }
+  ],
+  "connections": [
+    { "id": "empty", "kind": "resource", "originId": "tank", "targetId": "bleed", "label": "1" }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "trigger passive drain",
+  "nodes": [
+    { "id": "r", "type": "pool", "resources": { "default": 5 } },
+    { "id": "m", "type": "pool", "resources": { "default": 0 } },
+    { "id": "t", "type": "pool", "resources": { "default": 12 } },
+    { "id": "bleed", "type": "drain", "activationMode": "passive" }
+  ],
+  "connections": [
+    { "id": "pull_rm", "kind": "resource", "originId": "r", "targetId": "m", "label": "1" },
+    { "id": "empty_t", "kind": "resource", "originId": "t", "targetId": "bleed", "label": "2" },
+    { "id": "trig", "kind": "state", "originId": "m", "targetId": "bleed", "label": "*" }
+  ]
+}

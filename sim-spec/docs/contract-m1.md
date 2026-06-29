@@ -84,16 +84,19 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    any source push or drain pull is staged. All flow availability for this step is
    read from that snapshot, not from earlier movements staged in the same step.
 2. Identify every node whose `activationMode` is `"automatic"`. In M1 the
-   **`source`** and **`drain`** are automatic and may be activator-gated.
-   `activationMode` is meaningful only on those node types (see §3); a `pool`
-   omits it and never fires.
-3. Evaluate inbound state activators that target **`source`** or **`drain`**
-   nodes against the start-of-step snapshot. Each activator's origin must be a
-   pool, and its comparison condition reads that origin pool's snapshot value. A
-   source or drain with one or more activators fires this step iff **all** its
-   activators evaluate true; a source or drain with no activators fires
-   unconditionally. Inhibition only suppresses that node's firing for this step:
-   it stages no flow, changes no values directly, and consumes no PRNG.
+   **`source`** and automatic **`drain`** may fire in the automatic pass and may
+   be activator-gated. A drain whose `activationMode` is `"passive"` never fires
+   automatically: it stages no pull in step 5 unless a trigger fires it later in
+   the same step. `activationMode` is meaningful only on sources, drains, and
+   converters (see §3); a `pool` omits it and never fires.
+3. Evaluate inbound state activators that target **`source`** or automatic
+   **`drain`** nodes against the start-of-step snapshot. Each activator's origin
+   must be a pool, and its comparison condition reads that origin pool's
+   snapshot value. A source or automatic drain with one or more activators fires
+   this step iff **all** its activators evaluate true; a source or automatic
+   drain with no activators fires unconditionally. Inhibition only suppresses
+   that node's firing for this step: it stages no flow, changes no values
+   directly, and consumes no PRNG. Passive drains do not accept activators.
 4. A firing **`source`** is **push-out only** with an **unlimited internal
    supply** — it never depletes and never stalls. For each of its outgoing
    `resource` connections, it emits exactly `r` units into the connection's
@@ -107,9 +110,12 @@ its initial `resources` counts (= `resources["default"]`, see §3).
      non-negative integer rate;
    - the label `"all"` pulls the origin pool's full start-of-step snapshot
      (only valid for pool-to-drain and pool-to-pool).
-   A firing **`drain`** is pull-in only and destroys what it pulls. A pool-to-pool
-   pull stages accepted units into the target pool and stages the corresponding
-   loss from the origin pool.
+   A firing automatic **`drain`** is pull-in only and destroys what it pulls. A
+   pool-to-pool pull stages accepted units into the target pool and stages the
+   corresponding loss from the origin pool. For trigger origins, satisfaction is
+   measured on the accepted amount delivered into the origin pool: the origin's
+   single inbound fixed-integer pull is satisfied when the accepted amount equals
+   that connection's evaluated fixed integer rate.
 6. A **`converter`** is automatic and has exactly one pool input and one pool
    output. Let `q` be the evaluated input label and `p` the evaluated output
    label. The input `q` is both the per-step pull cap and the per-conversion
@@ -121,7 +127,17 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    stages `conversions * p` inbound to the output pool in the same step; and
    commits `buffer = buffer_after - conversions * q`. Converter output obeys the
    target pool's capacity rule below. A converter has no chartable value series.
-7. Apply pool capacity/overflow and commit all staged source pushes and pulls
+7. Propagate trigger state connections after resource staging and before
+   modifiers. A trigger's origin is a pool whose single inbound resource pull
+   connection is its input. A forward trigger (`*`) fires its target passive
+   drain when that input is satisfied; a reverse trigger (`!`) fires it when the
+   input is not fully satisfied (`delivered < rate`, including `0`). A fired
+   passive drain pulls from its own input pool against the same start-of-step
+   snapshot, exactly like an automatic drain would, and stages that outbound
+   destruction in the current step. Each passive drain fires at most once per
+   step. Trigger labels consume no PRNG, are not driven by `deltaS`, and are not
+   deferred to the next step.
+8. Apply pool capacity/overflow and commit all staged source pushes and pulls
    together. A pool with no `capacity` accepts all inbound. A pool with
    `capacity` has
    start-of-step free space `capacity - snapshot` clamped at zero. Inbound to
@@ -136,7 +152,7 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    Commit code must defensively clamp at zero rather than allowing a negative
    pool value; with the snapshot rules above, conforming M1 diagrams should not
    need that clamp.
-8. Compute modifier effects from this step's resource-committed values. For a
+9. Compute modifier effects from this step's resource-committed values. For a
    modifier whose origin pool is `S`, define
    `deltaS(t) = committed_value(end of step t) - snapshot_value(start of step t)`.
    A **label modifier** is a `state` connection from a pool to a resource
@@ -156,7 +172,7 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    connection ids; a modifier target resolves to a resource connection only when
    no node has that id. Modifier chaining is out of scope: a modifier origin pool
    must not itself be the target of a node modifier.
-9. Record the committed value for every charted node. Then evaluate every
+10. Record the committed value for every charted node. Then evaluate every
    `endCondition` activator against its origin pool's committed value. If any
    activator is true, the run halts immediately after recording step `t`.
    Multiple same-step fires are resolved by reporting the lexicographically
@@ -210,6 +226,56 @@ that step. The first `tap` fire is step 5, whose start snapshot has
 **`[0, 0, 0, 0, 0, 1, 2, 3, 4]`**. This step-3 activator check is distinct from
 the step-8 end-condition check above, which reads committed values after
 recording and may halt the run.
+
+### Worked instance — forward trigger fires passive drain
+
+Pool `r` starts at `5`, pool `m` starts at `0`, and pool `t` starts at `12`.
+Resource connection `pull_rm` pulls `1` from `r` to `m`. Passive drain `bleed`
+has resource connection `empty_t`, pulling `2` from `t`. State connection `trig`
+is `m -> bleed` with label `*`; `run.steps = 7`.
+
+Each step reads the same start snapshot for both `pull_rm` and the triggered
+drain. While `r` has at least `1`, `pull_rm` accepts `1`, so trigger origin `m`
+is satisfied and `bleed` fires once that step. When `r` is empty, `pull_rm`
+accepts `0`, so the forward trigger does not fire.
+
+| step | `r` snapshot | accepted into `m` | trigger fires | `t` drained | recorded `r` | recorded `m` | recorded `t` |
+|-----:|-------------:|------------------:|---------------|------------:|-------------:|-------------:|-------------:|
+| 0 | baseline | none | no firing | 0 | 5 | 0 | 12 |
+| 1 | 5 | 1 | yes | 2 | 4 | 1 | 10 |
+| 2 | 4 | 1 | yes | 2 | 3 | 2 | 8 |
+| 3 | 3 | 1 | yes | 2 | 2 | 3 | 6 |
+| 4 | 2 | 1 | yes | 2 | 1 | 4 | 4 |
+| 5 | 1 | 1 | yes | 2 | 0 | 5 | 2 |
+| 6 | 0 | 0 | no | 0 | 0 | 5 | 2 |
+| 7 | 0 | 0 | no | 0 | 0 | 5 | 2 |
+
+`r` series = **`[5, 4, 3, 2, 1, 0, 0, 0]`**; `m` series =
+**`[0, 1, 2, 3, 4, 5, 5, 5]`**; `t` series =
+**`[12, 10, 8, 6, 4, 2, 2, 2]`**.
+
+### Worked instance — reverse trigger fires passive drain
+
+Use the same diagram as the forward trigger instance, except `trig` has label
+`!` and `run.steps = 8`. The reverse trigger fires only when `pull_rm` fails to
+deliver its full fixed rate. That first happens on step 6, when `r`'s start
+snapshot is `0`.
+
+| step | `r` snapshot | accepted into `m` | trigger fires | `t` drained | recorded `r` | recorded `m` | recorded `t` |
+|-----:|-------------:|------------------:|---------------|------------:|-------------:|-------------:|-------------:|
+| 0 | baseline | none | no firing | 0 | 5 | 0 | 12 |
+| 1 | 5 | 1 | no | 0 | 4 | 1 | 12 |
+| 2 | 4 | 1 | no | 0 | 3 | 2 | 12 |
+| 3 | 3 | 1 | no | 0 | 2 | 3 | 12 |
+| 4 | 2 | 1 | no | 0 | 1 | 4 | 12 |
+| 5 | 1 | 1 | no | 0 | 0 | 5 | 12 |
+| 6 | 0 | 0 | yes | 2 | 0 | 5 | 10 |
+| 7 | 0 | 0 | yes | 2 | 0 | 5 | 8 |
+| 8 | 0 | 0 | yes | 2 | 0 | 5 | 6 |
+
+`r` series = **`[5, 4, 3, 2, 1, 0, 0, 0, 0]`**; `m` series =
+**`[0, 1, 2, 3, 4, 5, 5, 5, 5]`**; `t` series =
+**`[12, 12, 12, 12, 12, 12, 10, 8, 6]`**.
 
 ### Worked instance — label modifier engine of growth
 
@@ -446,7 +512,7 @@ canonical structure rather than each inventing one.
 | `id` | yes | string | Unique node id, referenced by connections. |
 | `type` | yes | `"pool"` \| `"source"` \| `"drain"` \| `"converter"` \| `"endCondition"` | The only five node types in M1. |
 | `label` | no | string | Display name (human-facing; not the flow-rate label). |
-| `activationMode` | source/drain/converter: yes; pool: no | `"automatic"` | How a node is marked automatic. M1 needs only `"automatic"`. Meaningful only on `source`, `drain`, and `converter`; a `pool` omits it. |
+| `activationMode` | source/drain/converter: yes; pool: no | source/converter: `"automatic"`; drain: `"automatic"` \| `"passive"` | How a node is marked for firing. Passive is valid only on drains. Meaningful only on `source`, `drain`, and `converter`; a `pool` omits it. |
 | `showInChart` | no | boolean | Chart-recording flag (from `08`). **Schema-owned field.** When omitted it defaults to `false` (not charted). `true` is permitted **only on `pool` nodes** in M1 — a `source`, `drain`, `converter`, or `endCondition` carries no value series, so `showInChart: true` on those nodes is rejected. |
 
 ### Pool (additional field)
@@ -461,8 +527,10 @@ canonical structure rather than each inventing one.
 
 A `drain` has no `resources` field and never holds resources between steps. It
 must not be charted in M1: `showInChart` may be omitted or explicitly `false`,
-but `showInChart: true` is rejected. Its only M1 behavior is to pull resources
-from a pool through an incoming `resource` connection and destroy them.
+but `showInChart: true` is rejected. An automatic drain pulls resources from a
+pool through an incoming `resource` connection and destroys them during the
+automatic staging pass. A passive drain never fires automatically and may be
+fired only by one trigger state connection.
 
 ### Converter (additional constraints)
 
@@ -536,18 +604,20 @@ connection, and initial resources must not exceed declared capacity.
 | `id` | yes | string | Unique connection id. |
 | `kind` | yes | `"state"` | State connections move no resources. |
 | `originId` | yes | string | Must reference a **`pool`** in this increment. |
-| `targetId` | yes | string | Must reference a **`source`**, **`drain`**, or **`endCondition`** node for an activator; a **`pool`** node for a node modifier; or a **resource connection id** for a label modifier. |
-| `label` | yes | condition or modifier string | Activator condition over the origin pool's value, or signed modifier magnitude. |
+| `targetId` | yes | string | Must reference a **`source`**, automatic **`drain`**, or **`endCondition`** node for an activator; a passive **`drain`** for a trigger; a **`pool`** node for a node modifier; or a **resource connection id** for a label modifier. |
+| `label` | yes | condition, trigger, or modifier string | Activator condition over the origin pool's value, trigger label `*`/`!`, or signed modifier magnitude. |
 
-The valid M1 state endpoint pairs are **pool-to-source**, **pool-to-drain**,
+The valid M1 state endpoint pairs are **pool-to-source activator**,
+**pool-to-automatic-drain activator**, **pool-to-passive-drain trigger**,
 **pool-to-endCondition**, **pool-to-pool node modifier**, and
 **pool-to-resource-connection label modifier**. State connections targeting
-sources or drains gate ordinary automatic firing at step 3 against the origin
-pool's start-of-step snapshot. Multiple activators into the same source or drain
-are conjunctive: all must pass for the node to fire that step. State connections
-targeting endConditions are checked separately after recording against the origin
-pool's committed value and may terminate a quick run. State connections
-targeting pools modify that pool's value from the origin pool's `deltaS`; state
+sources or automatic drains gate ordinary automatic firing at step 3 against the
+origin pool's start-of-step snapshot. Multiple activators into the same source or
+automatic drain are conjunctive: all must pass for the node to fire that step.
+State connections targeting endConditions are checked separately after recording
+against the origin pool's committed value and may terminate a quick run. State
+connections targeting passive drains are triggers. State connections targeting
+pools modify that pool's value from the origin pool's `deltaS`; state
 connections targeting resource connection ids modify that connection's evolving
 fixed rate for the next step.
 
@@ -560,6 +630,20 @@ The copy-pasteable modifier label pattern is
 Integer modifier labels are valid for node and label modifiers. Fractional
 modifier labels are valid only for node modifiers, with the anchored fractional
 application documented in `docs/DEVIATIONS.md`.
+
+### Trigger (M1 subset)
+
+The copy-pasteable trigger label pattern is `^[*!]$`. Trigger labels do not
+overlap condition labels
+`^(==|!=|>=|<=|>|<|=)?(0|[1-9][0-9]*)$` or modifier labels
+`^[+-]((0|[1-9][0-9]*)(/[1-9][0-9]*)?)?$`.
+
+A trigger state connection is **pool-to-passive-drain** with label `*` or `!`.
+The origin pool must have exactly one inbound fixed-integer pull connection. The
+target drain must have `activationMode: "passive"` and exactly one inbound
+pool-to-drain resource connection. A passive drain must be the target of exactly
+one trigger. Activators target only automatic drains; triggers target only
+passive drains.
 
 When a diagram contains any modifier state connection, node ids and connection
 ids must be disjoint. A modifier `targetId` resolves to a resource connection id
@@ -577,12 +661,16 @@ M1 accepts the following topology family:
 - zero or more `endCondition` nodes;
 - every `resource` connection is source-to-pool, pool-to-drain, pool-to-pool,
   pool-to-converter, or converter-to-pool;
-- every `state` connection is pool-to-source, pool-to-drain, pool-to-endCondition,
+- every `state` connection is pool-to-source activator, pool-to-automatic-drain
+  activator, pool-to-passive-drain trigger, pool-to-endCondition,
   pool-to-pool node modifier, or pool-to-resource-connection label modifier;
 - every `source` has at least one outbound source-to-pool connection, no inbound
   resource connections, and zero or more inbound state activators;
-- every `drain` has at least one inbound pool-to-drain connection, no outbound
-  resource connections, and zero or more inbound state activators;
+- every automatic `drain` has at least one inbound pool-to-drain connection, no
+  outbound resource connections, and zero or more inbound state activators;
+- every passive `drain` has exactly one inbound pool-to-drain connection, exactly
+  one inbound trigger state connection, no inbound activators, and no outbound
+  resource connections;
 - every `converter` has exactly one inbound pool-to-converter connection and
   exactly one outbound converter-to-pool connection;
 - every `endCondition` has exactly one inbound state activator and no other
@@ -590,7 +678,9 @@ M1 accepts the following topology family:
 - every `pool` may have any number of inbound source-to-pool or pool-to-pool
   or converter-to-pool connections unless it declares capacity;
 - every pool with `capacity` may have at most one inbound resource connection;
-- every `pool` may have at most one outbound pull connection.
+- every `pool` may have at most one outbound pull connection;
+- every trigger origin pool has exactly one inbound fixed-integer pool-to-pool
+  pull connection.
 
 The canonical tap-and-bucket fixture is the smallest no-drain member of this
 family. The canonical bathtub fixture is the smallest drain member: one source,

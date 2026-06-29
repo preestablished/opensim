@@ -138,6 +138,8 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
     let mut inbound_to_capacity_pool = BTreeMap::<&str, usize>::new();
     let mut converter_inbound = BTreeMap::<&str, usize>::new();
     let mut converter_outbound = BTreeMap::<&str, usize>::new();
+    let mut trigger_targets = BTreeMap::<&str, usize>::new();
+    let mut activator_targets = BTreeMap::<&str, usize>::new();
     let mut seen_node_ids = BTreeSet::<&str>::new();
     let mut duplicate_node_ids = BTreeSet::<&str>::new();
     let mut seen_connection_ids = BTreeSet::<&str>::new();
@@ -304,6 +306,64 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                 "connection {}: endpoint pair '{} -> {}' is not supported in M1",
                 c.id, c.origin_id, c.target_id
             )),
+            ("state", Some(Node::Pool(_)), Some(Node::Drain(drain)))
+                if is_trigger_label(&c.label) =>
+            {
+                *trigger_targets.entry(c.target_id.as_str()).or_default() += 1;
+                if !is_passive_activation(drain.activation_mode.as_deref()) {
+                    out.push(format!(
+                        "connection {}: trigger target '{}' must be a passive drain",
+                        c.id, c.target_id
+                    ));
+                }
+                let inbound_drain_resources = diagram
+                    .connections
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.kind == "resource" && candidate.target_id == c.target_id
+                    })
+                    .count();
+                if inbound_drain_resources != 1 {
+                    out.push(format!(
+                        "drain '{}': trigger target must have exactly one inbound pool-to-drain resource connection, found {inbound_drain_resources}",
+                        c.target_id
+                    ));
+                }
+                let inbound_origin_pulls = diagram
+                    .connections
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.kind == "resource"
+                            && candidate.target_id == c.origin_id
+                            && matches!(
+                                (
+                                    diagram.nodes.iter().find(|n| n.id() == candidate.origin_id),
+                                    diagram.nodes.iter().find(|n| n.id() == candidate.target_id),
+                                ),
+                                (Some(Node::Pool(_)), Some(Node::Pool(_)))
+                            )
+                    })
+                    .collect::<Vec<_>>();
+                if inbound_origin_pulls.len() != 1 {
+                    out.push(format!(
+                        "connection {}: trigger origin pool '{}' must have exactly one inbound pool-to-pool pull connection",
+                        c.id, c.origin_id
+                    ));
+                } else if !is_canonical_non_negative_integer(&inbound_origin_pulls[0].label) {
+                    out.push(format!(
+                        "connection {}: trigger origin input '{}' must have a fixed non-negative integer label",
+                        c.id, inbound_origin_pulls[0].id
+                    ));
+                }
+            }
+            ("state", Some(Node::Pool(_)), Some(Node::Source(_) | Node::EndCondition(_)))
+                if is_trigger_label(&c.label) =>
+            {
+                out.push(format!(
+                    "connection {}: trigger label '{}' must target a passive drain",
+                    c.id, c.label
+                ));
+            }
             (
                 "state",
                 Some(Node::Pool(_)),
@@ -314,6 +374,16 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                         "connection {}: activator label '{}' must be a condition label",
                         c.id, c.label
                     ));
+                } else {
+                    *activator_targets.entry(c.target_id.as_str()).or_default() += 1;
+                    if let Some(Node::Drain(drain)) = target {
+                        if is_passive_activation(drain.activation_mode.as_deref()) {
+                            out.push(format!(
+                                "connection {}: activators target only automatic drains; '{}' is passive",
+                                c.id, c.target_id
+                            ));
+                        }
+                    }
                 }
             }
             ("state", Some(Node::Pool(_)), Some(Node::Pool(_))) => {
@@ -375,6 +445,24 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
     }
 
     for node in &diagram.nodes {
+        if let Node::Drain(drain) = node {
+            if is_passive_activation(drain.activation_mode.as_deref()) {
+                let trigger_count = trigger_targets.get(node.id()).copied().unwrap_or(0);
+                if trigger_count != 1 {
+                    out.push(format!(
+                        "passive drain '{}' has {trigger_count} trigger state connections; exactly one is required",
+                        node.id()
+                    ));
+                }
+                let activator_count = activator_targets.get(node.id()).copied().unwrap_or(0);
+                if activator_count > 0 {
+                    out.push(format!(
+                        "passive drain '{}' has {activator_count} activator state connections; passive drains are trigger-only",
+                        node.id()
+                    ));
+                }
+            }
+        }
         if let Node::EndCondition(_) = node {
             let inbound_state = diagram
                 .connections
@@ -476,6 +564,14 @@ fn is_modifier_label(label: &str) -> bool {
     };
     is_canonical_non_negative_integer(numerator)
         && denominator.is_none_or(is_canonical_positive_integer)
+}
+
+fn is_trigger_label(label: &str) -> bool {
+    matches!(label, "*" | "!")
+}
+
+fn is_passive_activation(mode: Option<&str>) -> bool {
+    matches!(mode, Some("passive"))
 }
 
 fn is_integer_modifier_label(label: &str) -> bool {

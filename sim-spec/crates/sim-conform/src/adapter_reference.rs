@@ -88,6 +88,7 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
     let node_activators = collect_node_activators(diagram)?;
     let end_conditions = collect_end_conditions(diagram)?;
     let modifiers = collect_modifiers(diagram)?;
+    let triggers = collect_triggers(diagram)?;
     let mut evolving_rates: BTreeMap<String, i64> = BTreeMap::new();
     for binding in &modifiers.label {
         if !evolving_rates.contains_key(&binding.target_connection) {
@@ -114,6 +115,7 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
         let mut outbound: BTreeMap<&str, i64> = BTreeMap::new();
         let mut converter_inputs: BTreeMap<&str, ConverterInput<'_>> = BTreeMap::new();
         let mut converter_outputs: BTreeMap<&str, ConverterOutput<'_>> = BTreeMap::new();
+        let mut trigger_origin_satisfied: BTreeMap<&str, bool> = BTreeMap::new();
 
         for conn in &ordered_connections {
             let origin = diagram.nodes.iter().find(|n| n.id() == conn.origin_id);
@@ -170,6 +172,14 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
                     let requested = requested_pull(rate, available);
                     let accepted =
                         accepted_by_target(&conn.target_id, requested, &snapshot, &pool_limits);
+                    if triggers
+                        .iter()
+                        .any(|trigger| trigger.origin_pool == conn.target_id)
+                    {
+                        let fixed_rate = parse_integer_rate(&conn.label)?;
+                        trigger_origin_satisfied
+                            .insert(conn.target_id.as_str(), accepted == fixed_rate);
+                    }
                     let origin_loss = match pool_limits
                         .get(conn.target_id.as_str())
                         .map(|limit| limit.overflow)
@@ -246,6 +256,36 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
             let inbound_total = inbound.entry(output.target_pool).or_default();
             *inbound_total = inbound_total.saturating_add(accepted);
             *buffer = buffer_after.saturating_sub(conversions.saturating_mul(input.requirement));
+        }
+
+        let mut fired_passive_drains = BTreeSet::<&str>::new();
+        for trigger in &triggers {
+            let satisfied = trigger_origin_satisfied
+                .get(trigger.origin_pool.as_str())
+                .copied()
+                .unwrap_or(false);
+            let should_fire = match trigger.kind {
+                TriggerKind::Forward => satisfied,
+                TriggerKind::Reverse => !satisfied,
+            };
+            if !should_fire || !fired_passive_drains.insert(trigger.target_drain.as_str()) {
+                continue;
+            }
+            let available = snapshot
+                .get(trigger.drain_origin_pool.as_str())
+                .copied()
+                .unwrap_or(0);
+            let rate = evaluate_pull_rate_for_connection(
+                trigger.drain_connection,
+                diagram.default_die,
+                &mut rng,
+                &evolving_rates,
+            )?;
+            let pulled = requested_pull(rate, available);
+            let total = outbound
+                .entry(trigger.drain_origin_pool.as_str())
+                .or_default();
+            *total = total.saturating_add(pulled);
         }
 
         for (pool_id, current) in value.iter_mut() {
@@ -332,6 +372,21 @@ struct NodeActivator {
     condition: Condition,
 }
 
+struct TriggerBinding<'a> {
+    id: String,
+    origin_pool: String,
+    target_drain: String,
+    drain_origin_pool: String,
+    drain_connection: &'a crate::fixture::Connection,
+    kind: TriggerKind,
+}
+
+#[derive(Clone, Copy)]
+enum TriggerKind {
+    Forward,
+    Reverse,
+}
+
 struct Modifiers {
     label: Vec<LabelModifierBinding>,
     node: Vec<NodeModifierBinding>,
@@ -391,6 +446,9 @@ fn collect_modifiers(diagram: &Diagram) -> Result<Modifiers, AdapterError> {
 fn collect_node_activators(diagram: &Diagram) -> Result<Vec<NodeActivator>, AdapterError> {
     let mut activators = Vec::new();
     for conn in diagram.connections.iter().filter(|c| c.kind == "state") {
+        if is_trigger_label(&conn.label) {
+            continue;
+        }
         let target = diagram.nodes.iter().find(|n| n.id() == conn.target_id);
         if !matches!(target, Some(Node::Source(_)) | Some(Node::Drain(_))) {
             continue;
@@ -407,6 +465,38 @@ fn collect_node_activators(diagram: &Diagram) -> Result<Vec<NodeActivator>, Adap
             .then_with(|| a.origin_pool.cmp(&b.origin_pool))
     });
     Ok(activators)
+}
+
+fn collect_triggers(diagram: &Diagram) -> Result<Vec<TriggerBinding<'_>>, AdapterError> {
+    let mut triggers = Vec::new();
+    for conn in diagram
+        .connections
+        .iter()
+        .filter(|c| c.kind == "state" && is_trigger_label(&c.label))
+    {
+        let Some(Node::Drain(_)) = diagram.nodes.iter().find(|n| n.id() == conn.target_id) else {
+            continue;
+        };
+        let Some(drain_connection) = diagram.connections.iter().find(|candidate| {
+            candidate.kind == "resource" && candidate.target_id == conn.target_id
+        }) else {
+            continue;
+        };
+        triggers.push(TriggerBinding {
+            id: conn.id.clone(),
+            origin_pool: conn.origin_id.clone(),
+            target_drain: conn.target_id.clone(),
+            drain_origin_pool: drain_connection.origin_id.clone(),
+            drain_connection,
+            kind: if conn.label == "*" {
+                TriggerKind::Forward
+            } else {
+                TriggerKind::Reverse
+            },
+        });
+    }
+    triggers.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(triggers)
 }
 
 fn inhibited_nodes(
@@ -535,6 +625,10 @@ fn is_automatic_drain(node: &Node) -> bool {
         Node::Drain(d) => matches!(d.activation_mode.as_deref(), None | Some("automatic")),
         Node::Source(_) | Node::Pool(_) | Node::Converter(_) | Node::EndCondition(_) => false,
     }
+}
+
+fn is_trigger_label(label: &str) -> bool {
+    matches!(label, "*" | "!")
 }
 
 #[derive(Clone, Copy)]
@@ -995,6 +1089,23 @@ mod tests {
         })
     }
 
+    fn trigger_diagram(label: &str, drain_mode: &str) -> serde_json::Value {
+        serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "r", "type": "pool", "label": "Reservoir", "showInChart": true, "resources": { "default": 5 } },
+                { "id": "m", "type": "pool", "label": "Meter", "showInChart": true, "resources": { "default": 0 } },
+                { "id": "t", "type": "pool", "label": "Tank", "showInChart": true, "resources": { "default": 12 } },
+                { "id": "bleed", "type": "drain", "label": "Bleed", "activationMode": drain_mode }
+            ],
+            "connections": [
+                { "id": "pull_rm", "kind": "resource", "originId": "r", "targetId": "m", "label": "1" },
+                { "id": "empty_t", "kind": "resource", "originId": "t", "targetId": "bleed", "label": "2" },
+                { "id": "trig", "kind": "state", "originId": "m", "targetId": "bleed", "label": label }
+            ]
+        })
+    }
+
     fn converter_chain(
         source_rate: &str,
         input_rate: &str,
@@ -1111,6 +1222,34 @@ mod tests {
         let out = ReferenceAdapter.run(&input(diagram, 4)).unwrap();
         // A non-automatic source never fires: the pool stays at its baseline.
         assert_eq!(out.series["pool"], vec![0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn forward_trigger_fires_passive_drain_on_satisfied_pull() {
+        let out = ReferenceAdapter
+            .run(&input(trigger_diagram("*", "passive"), 7))
+            .unwrap();
+        assert_eq!(out.series["r"], vec![5, 4, 3, 2, 1, 0, 0, 0]);
+        assert_eq!(out.series["m"], vec![0, 1, 2, 3, 4, 5, 5, 5]);
+        assert_eq!(out.series["t"], vec![12, 10, 8, 6, 4, 2, 2, 2]);
+    }
+
+    #[test]
+    fn reverse_trigger_fires_passive_drain_on_unsatisfied_pull() {
+        let out = ReferenceAdapter
+            .run(&input(trigger_diagram("!", "passive"), 8))
+            .unwrap();
+        assert_eq!(out.series["r"], vec![5, 4, 3, 2, 1, 0, 0, 0, 0]);
+        assert_eq!(out.series["m"], vec![0, 1, 2, 3, 4, 5, 5, 5, 5]);
+        assert_eq!(out.series["t"], vec![12, 12, 12, 12, 12, 12, 10, 8, 6]);
+    }
+
+    #[test]
+    fn passive_drain_without_trigger_stages_no_pull() {
+        let mut diagram = draining_pool(5, "2");
+        diagram["nodes"][1]["activationMode"] = serde_json::json!("passive");
+        let out = ReferenceAdapter.run(&input(diagram, 3)).unwrap();
+        assert_eq!(out.series["pool"], vec![5, 5, 5, 5]);
     }
 
     #[test]
