@@ -225,6 +225,9 @@ fn eval(expr: &Expr, env: &impl Environment, rng: &mut impl Rng) -> Result<FlowR
         Expr::Condition { .. } => Err(LabelError::Parse(
             "condition expression cannot be evaluated as a flow rate".to_string(),
         )),
+        Expr::Modifier { .. } => Err(LabelError::Parse(
+            "modifier expression cannot be evaluated as a flow rate".to_string(),
+        )),
     }
 }
 
