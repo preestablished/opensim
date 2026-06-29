@@ -20,13 +20,19 @@
 //! exactly one signed integer or fractional modifier after trimming surrounding
 //! Unicode whitespace, and deliberately rejects flow-rate and condition forms.
 //!
+//! `tokenize_trigger` is the state-connection trigger tokenizer. It recognizes
+//! exactly one `*` forward-trigger label or one `!` reverse-trigger label after
+//! trimming surrounding Unicode whitespace, and deliberately rejects flow-rate,
+//! condition, and modifier forms.
+//!
 //! Surrounding and separating whitespace is skipped by the flow-rate and
 //! condition tokenizers. The modifier tokenizer trims only surrounding
-//! whitespace. Any other character cannot begin a supported token in that
-//! tokenizer's context and is rejected with [`LabelError::Parse`] rather than
-//! being half-tokenized. Deferred forms (`%`, `|`, `*`, ranges, parentheses, `:`)
-//! surface as parse errors here and become real tokens, one form at a time, in
-//! later milestones.
+//! whitespace. The trigger tokenizer also trims only surrounding whitespace.
+//! Any other character cannot begin a supported token in that tokenizer's
+//! context and is rejected with [`LabelError::Parse`] rather than being
+//! half-tokenized. Deferred forms (`%`, `|`, ranges, parentheses, `:`) surface
+//! as parse errors here and become real tokens, one form at a time, in later
+//! milestones.
 //!
 //! Tokenization is a pure function: it reads only its `&str` argument and holds
 //! no I/O or global state. Enforcing the single-rate grammar (an empty label
@@ -66,6 +72,10 @@ pub(crate) enum Token {
     ///
     /// The numerator carries the sign. The denominator is always positive.
     Modifier { numerator: i64, denominator: i64 },
+    /// Forward trigger label, produced by `*` in trigger context.
+    Star,
+    /// Reverse trigger label, produced by `!` in trigger context.
+    Bang,
 }
 
 /// Tokenize a flow-rate label string into its [`Token`] sequence.
@@ -290,6 +300,19 @@ pub(crate) fn tokenize_modifier(input: &str) -> Result<Vec<Token>, LabelError> {
     }])
 }
 
+/// Tokenize a state-connection trigger label into its [`Token`] sequence.
+///
+/// The trigger tokenizer recognizes exactly one trigger marker after trimming
+/// surrounding Unicode whitespace: `*` for a forward trigger, or `!` for a
+/// reverse trigger. Every other label is malformed in trigger context.
+pub(crate) fn tokenize_trigger(input: &str) -> Result<Vec<Token>, LabelError> {
+    match input.trim() {
+        "*" => Ok(vec![Token::Star]),
+        "!" => Ok(vec![Token::Bang]),
+        _ => Err(LabelError::Parse("expected trigger label".to_string())),
+    }
+}
+
 fn consume_optional_u32(
     chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
     input: &str,
@@ -502,6 +525,7 @@ mod tests {
     fn flow_rate_tokenizer_rejects_modifier_like_forms_with_parse_error() {
         for bad in [
             "+", "-", "+1", "-1", "+1/3", "-2/4", "1/3", "++1", "+1x", "+x%", "+xi", "-0.3", ">=3",
+            "*", "!",
         ] {
             assert!(
                 matches!(tokenize(bad), Err(LabelError::Parse(_))),
@@ -941,6 +965,27 @@ mod tests {
             assert!(
                 matches!(tokenize_modifier(bad), Err(LabelError::Parse(_))),
                 "expected Parse error before denominator overflow for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tokenizes_trigger_markers() {
+        assert_eq!(tokenize_trigger("*"), Ok(vec![Token::Star]));
+        assert_eq!(tokenize_trigger("!"), Ok(vec![Token::Bang]));
+        assert_eq!(tokenize_trigger(" \t*\n "), Ok(vec![Token::Star]));
+        assert_eq!(tokenize_trigger("\u{00A0}!\u{2003}"), Ok(vec![Token::Bang]));
+    }
+
+    #[test]
+    fn trigger_tokenizer_rejects_other_contexts_and_malformed_forms() {
+        for bad in [
+            "", " ", "**", "!!", "!=", "*1", "1*", "x", "3", "all", "D6", ">=3", "==3", "+", "-",
+            "+1", "-1", "+1/3", "20%", "1|3", "(*)",
+        ] {
+            assert!(
+                matches!(tokenize_trigger(bad), Err(LabelError::Parse(_))),
+                "expected trigger Parse error for {bad:?}"
             );
         }
     }

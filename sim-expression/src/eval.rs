@@ -1,10 +1,12 @@
 //! The evaluator and the public [`evaluate_flow_rate`],
-//! [`evaluate_condition`], and [`evaluate_modifier`] entry points.
+//! [`evaluate_condition`], [`evaluate_modifier`], and [`evaluate_trigger`] entry
+//! points.
 //!
 //! This module ties the pipeline together: it parses the [`token`](crate::token)
 //! stream into an [`ast`](crate::ast) node and evaluates that node to a public
-//! result. [`evaluate_flow_rate`], [`evaluate_condition`], and
-//! [`evaluate_modifier`] are frozen public APIs that `sim-engine` links against.
+//! result. [`evaluate_flow_rate`], [`evaluate_condition`], [`evaluate_modifier`],
+//! and [`evaluate_trigger`] are frozen public APIs that `sim-engine` links
+//! against.
 //!
 //! # Flow-rate semantics
 //!
@@ -49,6 +51,14 @@
 //! - Malformed modifier labels return [`LabelError::Parse`]. Numeric magnitudes
 //!   outside the supported range return [`LabelError::OutOfRange`].
 //!
+//! # Trigger semantics
+//!
+//! - A trigger label is either `*` (forward) or `!` (reverse).
+//! - `sim-expression` only classifies the label as [`TriggerKind::Forward`] or
+//!   [`TriggerKind::Reverse`]; downstream `sim-engine` owns firing semantics.
+//! - Triggers are deterministic and read no [`Environment`] and draw no [`Rng`].
+//! - Malformed trigger labels return [`LabelError::Parse`].
+//!
 //! ## Which error variants are reachable now
 //!
 //! The error model defines three variants, but current flow-rate evaluation only
@@ -72,13 +82,13 @@
 //! stream. Fixed-integer and `all` forms read neither input and consume no RNG
 //! draws. Dice forms draw from the RNG; bare dice forms also read the
 //! environment's default die. Conditions are pure functions of `(label, value)`.
-//! Modifiers are pure parses of `label`.
+//! Modifiers and triggers are pure parses of `label`.
 //!
 use crate::ast::{ConditionOp, Expr};
 use crate::env::Environment;
 use crate::error::LabelError;
 use crate::rng::Rng;
-use crate::token::{tokenize, tokenize_condition, tokenize_modifier, Token};
+use crate::token::{tokenize, tokenize_condition, tokenize_modifier, tokenize_trigger, Token};
 
 /// A classified resource flow-rate label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +110,15 @@ pub struct Modifier {
     pub numerator: i64,
     /// The positive modifier denominator.
     pub denominator: i64,
+}
+
+/// A classified state-connection trigger label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerKind {
+    /// The forward `*` trigger form.
+    Forward,
+    /// The reverse `!` trigger form.
+    Reverse,
 }
 
 /// Evaluate a connection `label` into its flow rate.
@@ -209,6 +228,30 @@ pub fn evaluate_modifier(label: &str) -> Result<Modifier, LabelError> {
     eval_modifier(&expr)
 }
 
+/// Parse a state-connection trigger `label`.
+///
+/// This entry point takes no [`Environment`] and no [`Rng`] because trigger
+/// labels are deterministic. Supported forms are `*` for a forward trigger and
+/// `!` for a reverse trigger. Surrounding whitespace is accepted. Malformed
+/// trigger labels return [`LabelError::Parse`].
+///
+/// `sim-expression` stops at classifying the label. Downstream `sim-engine`
+/// applies trigger firing semantics.
+///
+/// # Examples
+///
+/// ```
+/// use sim_expression::{evaluate_trigger, TriggerKind};
+///
+/// assert_eq!(evaluate_trigger("*"), Ok(TriggerKind::Forward));
+/// assert_eq!(evaluate_trigger("!"), Ok(TriggerKind::Reverse));
+/// ```
+pub fn evaluate_trigger(label: &str) -> Result<TriggerKind, LabelError> {
+    let tokens = tokenize_trigger(label)?;
+    let expr = parse_trigger(&tokens)?;
+    eval_trigger(&expr)
+}
+
 /// Parse a token slice into the flow-rate AST.
 ///
 /// An empty slice (absent/empty/whitespace-only label) yields the default rate.
@@ -288,6 +331,21 @@ fn parse_modifier(tokens: &[Token]) -> Result<Expr, LabelError> {
     }
 }
 
+/// Parse a token slice into the trigger AST.
+///
+/// Exactly one trigger token yields that trigger form. Every other token shape
+/// is malformed in trigger context.
+fn parse_trigger(tokens: &[Token]) -> Result<Expr, LabelError> {
+    match tokens {
+        [Token::Star] => Ok(Expr::Trigger { reverse: false }),
+        [Token::Bang] => Ok(Expr::Trigger { reverse: true }),
+        _ => Err(LabelError::Parse(format!(
+            "expected a single trigger form, found {} tokens",
+            tokens.len()
+        ))),
+    }
+}
+
 /// Evaluate an AST node to its flow rate.
 fn eval(expr: &Expr, env: &impl Environment, rng: &mut impl Rng) -> Result<FlowRate, LabelError> {
     match *expr {
@@ -315,6 +373,9 @@ fn eval(expr: &Expr, env: &impl Environment, rng: &mut impl Rng) -> Result<FlowR
         )),
         Expr::Modifier { .. } => Err(LabelError::Parse(
             "modifier expression cannot be evaluated as a flow rate".to_string(),
+        )),
+        Expr::Trigger { .. } => Err(LabelError::Parse(
+            "trigger expression cannot be evaluated as a flow rate".to_string(),
         )),
     }
 }
@@ -358,6 +419,21 @@ fn eval_modifier(expr: &Expr) -> Result<Modifier, LabelError> {
     Ok(Modifier {
         numerator,
         denominator,
+    })
+}
+
+/// Evaluate an AST node to its trigger result.
+fn eval_trigger(expr: &Expr) -> Result<TriggerKind, LabelError> {
+    let Expr::Trigger { reverse } = *expr else {
+        return Err(LabelError::Parse(
+            "non-trigger expression cannot be evaluated as a trigger".to_string(),
+        ));
+    };
+
+    Ok(if reverse {
+        TriggerKind::Reverse
+    } else {
+        TriggerKind::Forward
     })
 }
 
@@ -412,6 +488,13 @@ mod tests {
         assert!(
             matches!(evaluate_modifier(label), Err(LabelError::OutOfRange(_))),
             "expected modifier OutOfRange error for {label:?}"
+        );
+    }
+
+    fn assert_trigger_parse_error(label: &str) {
+        assert!(
+            matches!(evaluate_trigger(label), Err(LabelError::Parse(_))),
+            "expected trigger Parse error for {label:?}"
         );
     }
 
@@ -930,8 +1013,61 @@ mod tests {
     }
 
     #[test]
+    fn trigger_kind_derives_behave() {
+        let forward = TriggerKind::Forward;
+        assert_eq!(forward, forward.clone());
+        assert_ne!(forward, TriggerKind::Reverse);
+        assert_eq!(format!("{forward:?}"), "Forward");
+    }
+
+    #[test]
+    fn trigger_labels_evaluate_to_trigger_kind() {
+        assert_eq!(evaluate_trigger("*"), Ok(TriggerKind::Forward));
+        assert_eq!(evaluate_trigger("!"), Ok(TriggerKind::Reverse));
+        assert_eq!(evaluate_trigger(" \t*\n "), Ok(TriggerKind::Forward));
+        assert_eq!(
+            evaluate_trigger("\u{00A0}!\u{2003}"),
+            Ok(TriggerKind::Reverse)
+        );
+    }
+
+    #[test]
+    fn malformed_triggers_are_parse_errors() {
+        for label in [
+            "", " ", "**", "!!", "!=", "*1", "1*", "x", "3", "all", "D6", ">=3", "==3", "+", "-",
+            "+1", "-1", "+1/3", "20%", "1|3", "(*)",
+        ] {
+            assert_trigger_parse_error(label);
+        }
+    }
+
+    #[test]
+    fn trigger_parser_and_evaluator_use_trigger_ast() {
+        let forward = parse_trigger(&[Token::Star]).expect("star token parses");
+        let reverse = parse_trigger(&[Token::Bang]).expect("bang token parses");
+
+        assert_eq!(forward, Expr::Trigger { reverse: false });
+        assert_eq!(reverse, Expr::Trigger { reverse: true });
+        assert_eq!(eval_trigger(&forward), Ok(TriggerKind::Forward));
+        assert_eq!(eval_trigger(&reverse), Ok(TriggerKind::Reverse));
+    }
+
+    #[test]
+    fn trigger_parser_and_evaluator_reject_wrong_shapes() {
+        assert!(matches!(parse_trigger(&[]), Err(LabelError::Parse(_))));
+        assert!(matches!(
+            parse_trigger(&[Token::Integer(1)]),
+            Err(LabelError::Parse(_))
+        ));
+        assert!(matches!(
+            eval_trigger(&Expr::FixedRate(1)),
+            Err(LabelError::Parse(_))
+        ));
+    }
+
+    #[test]
     fn flow_rate_rejects_comparison_labels() {
-        for label in ["==3", "!=3", ">=3", "<=3", ">3", "<3", "=3"] {
+        for label in ["==3", "!=3", ">=3", "<=3", ">3", "<3", "=3", "*", "!"] {
             assert!(
                 matches!(eval_label(label), Err(LabelError::Parse(_))),
                 "expected flow-rate Parse error for {label:?}"
@@ -955,6 +1091,23 @@ mod tests {
             eval_condition(&modifier, 0),
             Err(LabelError::Parse(_))
         ));
+        assert_eq!(rng.draws, 0);
+    }
+
+    #[test]
+    fn trigger_ast_errors_if_evaluated_through_existing_paths() {
+        let trigger = Expr::Trigger { reverse: false };
+        let mut rng = CountingRng { draws: 0 };
+
+        assert!(matches!(
+            eval(&trigger, &TestEnv, &mut rng),
+            Err(LabelError::Parse(_))
+        ));
+        assert!(matches!(
+            eval_condition(&trigger, 0),
+            Err(LabelError::Parse(_))
+        ));
+        assert!(matches!(eval_modifier(&trigger), Err(LabelError::Parse(_))));
         assert_eq!(rng.draws, 0);
     }
 

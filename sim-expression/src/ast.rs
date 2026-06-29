@@ -4,7 +4,8 @@
 //! and the [`eval`](crate::eval)uator. It is an internal implementation detail
 //! of the pipeline — the crate's public contract is the
 //! [`evaluate_flow_rate`](crate::eval) and
-//! [`evaluate_condition`](crate::eval) entry points, not this tree — so the AST
+//! [`evaluate_condition`](crate::eval), [`evaluate_modifier`](crate::eval), and
+//! [`evaluate_trigger`](crate::eval) entry points, not this tree — so the AST
 //! types are `pub(crate)` rather than part of the frozen public surface. The
 //! `ast` module itself stays `pub` only so the crate-level documentation can
 //! link to it alongside `token` and `eval`; it intentionally exposes no public
@@ -13,10 +14,11 @@
 //! # Additive growth
 //!
 //! The current AST has fixed, dice, and `all` flow-rate nodes, an
-//! activator-condition comparison node, and a modifier node. Later grammar forms
-//! (intervals, multipliers, percentages, ranges, triggers, function calls) are
-//! added as *new* `Expr` variants without changing the public evaluation API.
-//! No placeholder variants for those still-deferred forms exist now.
+//! activator-condition comparison node, a modifier node, and a trigger node.
+//! Later grammar forms (intervals, multipliers, percentages, ranges, function
+//! calls) are added as *new* `Expr` variants without changing the public
+//! evaluation API. No placeholder variants for those still-deferred forms exist
+//! now.
 
 /// A condition comparison operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +72,11 @@ pub(crate) enum Expr {
         /// The positive modifier denominator.
         denominator: i64,
     },
+    /// State-connection trigger label.
+    ///
+    /// `reverse == false` is the forward `*` form. `reverse == true` is the
+    /// reverse `!` form.
+    Trigger { reverse: bool },
 }
 
 #[cfg(test)]
@@ -103,6 +110,7 @@ mod tests {
                 denominator: 1
             }
         );
+        assert_ne!(Expr::FixedRate(13), Expr::Trigger { reverse: false });
         // Debug is available (used in evaluator error context / test failures).
         assert_eq!(format!("{:?}", Expr::FixedRate(2)), "FixedRate(2)");
         assert_eq!(
@@ -171,5 +179,14 @@ mod tests {
             format!("{modifier:?}"),
             "Modifier { numerator: -2, denominator: 4 }"
         );
+    }
+
+    #[test]
+    fn trigger_derives_behave() {
+        let trigger = Expr::Trigger { reverse: false };
+        assert_eq!(trigger, trigger.clone());
+        assert_ne!(trigger, Expr::Trigger { reverse: true });
+        assert_ne!(trigger, Expr::All);
+        assert_eq!(format!("{trigger:?}"), "Trigger { reverse: false }");
     }
 }
