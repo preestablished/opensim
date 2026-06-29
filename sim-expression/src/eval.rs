@@ -714,6 +714,7 @@ mod tests {
     #[test]
     fn modifier_rejects_leading_zero_forms_publicly() {
         assert_eq!(eval_label("007"), Ok(FlowRate::Fixed(7)));
+        assert_eq!(eval_label("000"), Ok(FlowRate::Fixed(0)));
 
         for label in [
             "+00",
@@ -786,6 +787,8 @@ mod tests {
         for label in [
             "+18446744073709551616",
             "-18446744073709551616",
+            "+9223372036854775808/1",
+            "-9223372036854775809/1",
             "+1/18446744073709551616",
             "+340282366920938463463374607431768211456",
             "+1/340282366920938463463374607431768211456",
