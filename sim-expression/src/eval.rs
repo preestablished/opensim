@@ -24,8 +24,12 @@
 //! - A condition label is an operator plus a non-negative integer threshold:
 //!   `==N`, `!=N`, `>=N`, `<=N`, `>N`, `<N`, or `=N`.
 //! - A bare integer `N` is equality (`==N`) in activator/gate-trigger context.
-//! - The left-hand side is implicit: callers pass the origin node's current
-//!   integer value as the `value` argument to [`evaluate_condition`].
+//! - The left-hand side is implicit: callers pass a caller-supplied integer
+//!   value as the `value` argument to [`evaluate_condition`].
+//! - Source and drain activation use the same label semantics. `sim-engine`
+//!   supplies the controlling pool's start-of-step snapshot value; target type,
+//!   inhibition, and conjunction across multiple activators are downstream
+//!   engine behavior.
 //! - Conditions are deterministic and read no [`Environment`] and draw no
 //!   [`Rng`].
 //! - Ranges and richer expression forms are not part of this entry point yet and
@@ -143,7 +147,7 @@ pub fn evaluate_flow_rate(
 /// Evaluate an activator condition `label` against an integer `value`.
 ///
 /// This is the frozen public entry point for condition labels. The supplied
-/// `value` is the origin node's current value; the label contains only the
+/// `value` is the caller-supplied integer value; the label contains only the
 /// operator and threshold. Conditions are deterministic, so this entry point
 /// takes no [`Environment`] and no [`Rng`].
 ///

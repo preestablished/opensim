@@ -19,7 +19,10 @@ form. An absent, empty, or whitespace-only label evaluates to the default rate
 
 The crate also implements activator condition labels: `==N`, `!=N`, `>=N`,
 `<=N`, `>N`, `<N`, `=N`, and a bare `N` interpreted as equality in condition
-context.
+context. Source and drain activators consume the same condition labels: the
+engine supplies the controlling pool's start-of-step integer value and owns
+endpoint behavior such as target inhibition and conjunction across multiple
+activators.
 
 The crate also implements state-connection modifier labels: `+`, `-`, `+N`,
 `-N`, `+N/D`, and `-N/D`. These parse to a signed numerator and positive
@@ -124,7 +127,8 @@ Fixed-integer and `all` forms read **neither** at runtime. Dice forms draw from
 `Rng`; bare `D`/`yD` also read `Environment::default_die()`.
 
 Condition evaluation takes no injected interfaces. The engine supplies the
-origin node's current integer value directly as the `value` argument.
+caller-chosen integer value directly as the `value` argument. For source and
+drain activators, that value is the controlling pool's start-of-step snapshot.
 
 Modifier parsing also takes no injected interfaces. It returns the parsed
 numerator and denominator only; `sim-engine` applies the modifier semantics.
@@ -183,6 +187,12 @@ Land this `sim-expression` contract first. The follow-up `sim-engine` change
 updates `sim-engine` to consume the frozen flow-rate and condition entry points
 at the relevant engine call sites, then applies parsed modifier
 numerator/denominator values where state connections need them.
+
+For source and drain activators, `sim-expression` stops at
+`evaluate_condition(label, pool_value) -> Result<bool, LabelError>`.
+`sim-engine` resolves state connections from pools to source/drain targets,
+supplies the start-of-step pool snapshot value, conjoins multiple activators,
+and inhibits the target node when any activator is false.
 
 ## Building and testing
 
