@@ -67,7 +67,8 @@
 //! Evaluation is deterministic given the injected [`Environment`] and [`Rng`]
 //! stream. Fixed-integer and `all` forms read neither input and consume no RNG
 //! draws. Dice forms draw from the RNG; bare dice forms also read the
-//! environment's default die.
+//! environment's default die. Conditions are pure functions of `(label, value)`.
+//! Modifiers are pure parses of `label`.
 //!
 use crate::ast::{ConditionOp, Expr};
 use crate::env::Environment;
