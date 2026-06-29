@@ -752,6 +752,72 @@ mod tests {
     }
 
     #[test]
+    fn modifier_tokenizer_accepts_unicode_surrounding_whitespace() {
+        for (label, expected) in [
+            (
+                "\u{2003}+1/3\u{2029}",
+                Token::Modifier {
+                    numerator: 1,
+                    denominator: 3,
+                },
+            ),
+            (
+                "\u{3000}-2/4\u{00A0}",
+                Token::Modifier {
+                    numerator: -2,
+                    denominator: 4,
+                },
+            ),
+        ] {
+            assert_eq!(
+                tokenize_modifier(label),
+                Ok(vec![expected]),
+                "expected surrounding Unicode whitespace to trim for {label:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn modifier_tokenizer_rejects_internal_unicode_whitespace() {
+        for bad in [
+            "+\u{00A0}1",
+            "+1\u{2009}/3",
+            "+1/\u{2003}3",
+            "-2/\u{2028}4",
+            "-2\u{3000}/4",
+            "+1/3\u{00A0}x",
+        ] {
+            assert!(
+                matches!(tokenize_modifier(bad), Err(LabelError::Parse(_))),
+                "expected Parse error for internal Unicode whitespace in {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn modifier_leading_zero_rules_diverge_from_flow_rate_integers() {
+        assert_eq!(tokenize("007"), Ok(vec![Token::Integer(7)]));
+        assert_eq!(tokenize("000"), Ok(vec![Token::Integer(0)]));
+
+        for bad in [
+            "+00",
+            "-00",
+            "+007",
+            "-007",
+            "+01/2",
+            "-01/2",
+            "+1/02",
+            "-1/02",
+            "+0000000000000000000000000",
+        ] {
+            assert!(
+                matches!(tokenize_modifier(bad), Err(LabelError::Parse(_))),
+                "expected modifier Parse error for leading-zero form {bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn modifier_tokenizer_rejects_malformed_forms_with_parse_error() {
         for bad in [
             "", " ", "1", "1/3", "++1", "+1x", "+x%", "+xi", "-0.3", ">=3", "D6", "all", "+007",
@@ -760,6 +826,41 @@ mod tests {
             assert!(
                 matches!(tokenize_modifier(bad), Err(LabelError::Parse(_))),
                 "expected Parse error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn modifier_tokenizer_rejects_supplemental_deferred_forms_with_parse_error() {
+        for bad in [
+            "+1%", "-2%", "+1/3%", "-2/4%", "+1|3", "-2|4", "+1*3", "-2*4", "+1:3", "-2:4",
+            "+1..3", "-2..4", "(+1)", "mod(+1)", "+1,3", "+1;3", "+1/3x", "-2/4x", "+1/3.0",
+            "-2/4.0", "+1//3", "-2//4", "+/1/3", "+-1", "-+1", "+1/-3", "-2/+4",
+        ] {
+            assert!(
+                matches!(tokenize_modifier(bad), Err(LabelError::Parse(_))),
+                "expected Parse error for deferred modifier form {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn modifier_tokenizer_rejects_zero_denominator_variants_with_parse_error() {
+        for bad in [
+            "+1/0",
+            "-1/0",
+            "+0/0",
+            "-0/0",
+            "+1/00",
+            "-1/00",
+            "+1/000",
+            "-1/000",
+            "+9223372036854775807/0",
+            "-9223372036854775808/0",
+        ] {
+            assert!(
+                matches!(tokenize_modifier(bad), Err(LabelError::Parse(_))),
+                "expected Parse error for zero denominator form {bad:?}"
             );
         }
     }
@@ -781,6 +882,37 @@ mod tests {
     }
 
     #[test]
+    fn modifier_tokenizer_pins_additional_overflow_boundaries() {
+        assert_eq!(
+            tokenize_modifier("-9223372036854775808/1"),
+            Ok(vec![Token::Modifier {
+                numerator: i64::MIN,
+                denominator: 1
+            }])
+        );
+        assert_eq!(
+            tokenize_modifier("-9223372036854775808/9223372036854775807"),
+            Ok(vec![Token::Modifier {
+                numerator: i64::MIN,
+                denominator: i64::MAX
+            }])
+        );
+
+        for bad in [
+            "+18446744073709551616",
+            "-18446744073709551616",
+            "+1/18446744073709551616",
+            "+340282366920938463463374607431768211456",
+            "+1/340282366920938463463374607431768211456",
+        ] {
+            assert!(
+                matches!(tokenize_modifier(bad), Err(LabelError::OutOfRange(_))),
+                "expected OutOfRange error for overflow boundary {bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn malformed_modifier_shape_takes_parse_precedence_over_overflow() {
         for bad in [
             "+9223372036854775808/",
@@ -791,6 +923,22 @@ mod tests {
             assert!(
                 matches!(tokenize_modifier(bad), Err(LabelError::Parse(_))),
                 "expected Parse error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_denominator_shape_takes_parse_precedence_over_overflow() {
+        for bad in [
+            "+1/9223372036854775808x",
+            "+1/09223372036854775808",
+            "+1/9223372036854775808/2",
+            "-2/9223372036854775808x",
+            "-2/09223372036854775808",
+        ] {
+            assert!(
+                matches!(tokenize_modifier(bad), Err(LabelError::Parse(_))),
+                "expected Parse error before denominator overflow for {bad:?}"
             );
         }
     }

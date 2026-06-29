@@ -391,6 +391,20 @@ mod tests {
         evaluate_flow_rate(label, &TestEnv, &mut CountingRng { draws: 0 })
     }
 
+    fn assert_modifier_parse_error(label: &str) {
+        assert!(
+            matches!(evaluate_modifier(label), Err(LabelError::Parse(_))),
+            "expected modifier Parse error for {label:?}"
+        );
+    }
+
+    fn assert_modifier_out_of_range(label: &str) {
+        assert!(
+            matches!(evaluate_modifier(label), Err(LabelError::OutOfRange(_))),
+            "expected modifier OutOfRange error for {label:?}"
+        );
+    }
+
     #[test]
     fn absent_or_empty_label_defaults_to_one() {
         assert_eq!(eval_label(""), Ok(FlowRate::Fixed(1)));
@@ -666,6 +680,57 @@ mod tests {
     }
 
     #[test]
+    fn modifier_accepts_unicode_surrounding_whitespace_for_fractional_anchors() {
+        assert_eq!(
+            evaluate_modifier("\u{2003}+1/3\u{2029}"),
+            Ok(Modifier {
+                numerator: 1,
+                denominator: 3
+            })
+        );
+        assert_eq!(
+            evaluate_modifier("\u{3000}-2/4\u{00A0}"),
+            Ok(Modifier {
+                numerator: -2,
+                denominator: 4
+            })
+        );
+    }
+
+    #[test]
+    fn modifier_rejects_internal_unicode_whitespace() {
+        for label in [
+            "+\u{00A0}1",
+            "+1\u{2009}/3",
+            "+1/\u{2003}3",
+            "-2/\u{2028}4",
+            "-2\u{3000}/4",
+            "+1/3\u{00A0}x",
+        ] {
+            assert_modifier_parse_error(label);
+        }
+    }
+
+    #[test]
+    fn modifier_rejects_leading_zero_forms_publicly() {
+        assert_eq!(eval_label("007"), Ok(FlowRate::Fixed(7)));
+
+        for label in [
+            "+00",
+            "-00",
+            "+007",
+            "-007",
+            "+01/2",
+            "-01/2",
+            "+1/02",
+            "-1/02",
+            "+0000000000000000000000000",
+        ] {
+            assert_modifier_parse_error(label);
+        }
+    }
+
+    #[test]
     fn modifier_numeric_boundaries_flow_through_public_api() {
         assert_eq!(
             evaluate_modifier("+9223372036854775807"),
@@ -702,6 +767,34 @@ mod tests {
     }
 
     #[test]
+    fn modifier_public_api_pins_additional_overflow_boundaries() {
+        assert_eq!(
+            evaluate_modifier("-9223372036854775808/1"),
+            Ok(Modifier {
+                numerator: i64::MIN,
+                denominator: 1
+            })
+        );
+        assert_eq!(
+            evaluate_modifier("-9223372036854775808/9223372036854775807"),
+            Ok(Modifier {
+                numerator: i64::MIN,
+                denominator: i64::MAX
+            })
+        );
+
+        for label in [
+            "+18446744073709551616",
+            "-18446744073709551616",
+            "+1/18446744073709551616",
+            "+340282366920938463463374607431768211456",
+            "+1/340282366920938463463374607431768211456",
+        ] {
+            assert_modifier_out_of_range(label);
+        }
+    }
+
+    #[test]
     fn malformed_and_deferred_modifier_forms_are_parse_errors() {
         for label in [
             "",
@@ -734,6 +827,48 @@ mod tests {
                 matches!(evaluate_modifier(label), Err(LabelError::Parse(_))),
                 "expected modifier Parse error for {label:?}"
             );
+        }
+    }
+
+    #[test]
+    fn supplemental_deferred_modifier_forms_are_parse_errors() {
+        for label in [
+            "+1%", "-2%", "+1/3%", "-2/4%", "+1|3", "-2|4", "+1*3", "-2*4", "+1:3", "-2:4",
+            "+1..3", "-2..4", "(+1)", "mod(+1)", "+1,3", "+1;3", "+1/3x", "-2/4x", "+1/3.0",
+            "-2/4.0", "+1//3", "-2//4", "+/1/3", "+-1", "-+1", "+1/-3", "-2/+4",
+        ] {
+            assert_modifier_parse_error(label);
+        }
+    }
+
+    #[test]
+    fn zero_denominator_variants_are_parse_errors() {
+        for label in [
+            "+1/0",
+            "-1/0",
+            "+0/0",
+            "-0/0",
+            "+1/00",
+            "-1/00",
+            "+1/000",
+            "-1/000",
+            "+9223372036854775807/0",
+            "-9223372036854775808/0",
+        ] {
+            assert_modifier_parse_error(label);
+        }
+    }
+
+    #[test]
+    fn malformed_denominator_shape_beats_overflow_publicly() {
+        for label in [
+            "+1/9223372036854775808x",
+            "+1/09223372036854775808",
+            "+1/9223372036854775808/2",
+            "-2/9223372036854775808x",
+            "-2/09223372036854775808",
+        ] {
+            assert_modifier_parse_error(label);
         }
     }
 
