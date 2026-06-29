@@ -1094,7 +1094,34 @@ fn multiple_run_with_modifiers_is_reproducible() {
         batch,
         run_multiple(&diagram, multi_params(0, 4, 3)).unwrap()
     );
+    assert_eq!(
+        batch.matrix(),
+        run_multiple(&diagram, multi_params(u64::MAX, 4, 3))
+            .unwrap()
+            .matrix(),
+        "fixed-rate modifier batches are independent of the base seed"
+    );
+}
 
+#[test]
+fn multiple_run_with_dice_and_modifiers_matches_derived_single_runs() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "origin", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "target", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "roll", "kind": "resource", "originId": "src", "targetId": "origin", "label": "D6" },
+            { "id": "copy_delta", "kind": "state", "originId": "origin", "targetId": "target", "label": "+1" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let batch = run_multiple(&diagram, multi_params(0, 4, 3)).unwrap();
     let seeds = [
         0xe220_a839_7b1d_cdaf,
         0x6e78_9e6a_a1b9_65f4,
@@ -1102,19 +1129,23 @@ fn multiple_run_with_modifiers_is_reproducible() {
     ];
     let single_rows: Vec<Vec<i64>> = seeds
         .into_iter()
-        .map(|seed| run(&diagram, params("quick", seed, 4)).unwrap().series()["p"].clone())
+        .map(|seed| run(&diagram, params("quick", seed, 4)).unwrap().series()["target"].clone())
         .collect();
+
     assert_eq!(
-        batch.matrix()["p"],
+        batch.matrix()["target"],
         single_rows,
         "modifier batch rows must be ordinary quick runs for the derived seeds"
     );
+    assert_ne!(
+        batch.matrix()["target"][0],
+        batch.matrix()["target"][1],
+        "dice-bearing modifier rows should prove derived seeds are actually used"
+    );
     assert_eq!(
-        batch.matrix(),
-        run_multiple(&diagram, multi_params(u64::MAX, 4, 3))
-            .unwrap()
-            .matrix(),
-        "fixed-rate modifier batches are independent of the base seed"
+        batch.matrix()["origin"],
+        batch.matrix()["target"],
+        "the node modifier copies each rolled origin delta into the target"
     );
 }
 
