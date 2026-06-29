@@ -33,10 +33,11 @@ use crate::env::SnapshotEnv;
 use crate::error::EngineError;
 use crate::flow::resolve_flow_rate;
 use crate::model::{ConnectionKind, Diagram, OverflowAction};
+use crate::modifier::resolve_modifier;
 use crate::nodes::NodeState;
 use crate::result::{BatchResult, RunRecorder, RunResult};
 use crate::rng::SeededRng;
-use sim_expression::{FlowRate, Rng};
+use sim_expression::{FlowRate, Modifier, Rng};
 
 /// Parameters for one run, matching the frozen adapter-input `run` block
 /// (`sim-spec/docs/contract-m1.md` §4).
@@ -120,6 +121,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             .cmp(right_conn.origin_id.as_bytes())
             .then_with(|| left_conn.id.as_bytes().cmp(right_conn.id.as_bytes()))
     });
+    let (_modifier_bindings, _evolving_label_rates) = build_modifier_bindings(diagram)?;
     let converter_outputs: BTreeMap<String, String> = diagram
         .connections
         .iter()
@@ -393,6 +395,98 @@ struct ActivatorBinding {
     label: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ModifierTargetKind {
+    Node,
+    Label,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModifierBinding {
+    state_connection_id: String,
+    origin_pool_id: String,
+    target_kind: ModifierTargetKind,
+    target_id: String,
+    modifier: Modifier,
+}
+
+fn build_modifier_bindings(
+    diagram: &Diagram,
+) -> Result<(Vec<ModifierBinding>, BTreeMap<String, i64>), EngineError> {
+    let mut bindings = Vec::new();
+    let mut label_rates = BTreeMap::new();
+
+    for conn in diagram
+        .connections
+        .iter()
+        .filter(|conn| conn.kind == ConnectionKind::State)
+    {
+        let target_is_pool = diagram
+            .nodes
+            .iter()
+            .any(|node| node.id() == conn.target_id && node.is_pool());
+        let target_resource = diagram
+            .connections
+            .iter()
+            .find(|target| target.kind == ConnectionKind::Resource && target.id == conn.target_id);
+        let Some(target_kind) = target_is_pool
+            .then_some(ModifierTargetKind::Node)
+            .or_else(|| target_resource.map(|_| ModifierTargetKind::Label))
+        else {
+            continue;
+        };
+
+        let modifier = resolve_modifier(conn.label.as_str())?;
+        if target_kind == ModifierTargetKind::Label {
+            if modifier.denominator != 1 {
+                return Err(EngineError::Validation(vec![format!(
+                    "connection {}: label modifier {:?} must be an integer modifier",
+                    conn.id, conn.label
+                )]));
+            }
+            let target_resource = target_resource.expect("label modifier has resource target");
+            label_rates.insert(
+                target_resource.id.clone(),
+                parse_canonical_fixed_rate(target_resource.label.as_str())?,
+            );
+        }
+
+        bindings.push(ModifierBinding {
+            state_connection_id: conn.id.clone(),
+            origin_pool_id: conn.origin_id.clone(),
+            target_kind,
+            target_id: conn.target_id.clone(),
+            modifier,
+        });
+    }
+
+    bindings.sort_by(|left, right| {
+        left.state_connection_id
+            .as_bytes()
+            .cmp(right.state_connection_id.as_bytes())
+    });
+    Ok((bindings, label_rates))
+}
+
+fn parse_canonical_fixed_rate(label: &str) -> Result<i64, EngineError> {
+    if label == "0" || nonzero_decimal_without_leading_zero(label) {
+        label.parse::<i64>().map_err(|err| {
+            EngineError::Validation(vec![format!(
+                "fixed resource label {label:?} cannot initialize a modifier rate: {err}"
+            )])
+        })
+    } else {
+        Err(EngineError::Validation(vec![format!(
+            "fixed resource label {label:?} cannot initialize a modifier rate"
+        )]))
+    }
+}
+
+fn nonzero_decimal_without_leading_zero(value: &str) -> bool {
+    let mut chars = value.chars();
+    matches!(chars.next(), Some('1'..='9')) && chars.all(|c| c.is_ascii_digit())
+}
+
 fn activators_by_target(
     diagram: &Diagram,
     states: &BTreeMap<String, NodeState>,
@@ -570,6 +664,142 @@ mod tests {
             mode: "quick".to_string(),
             seed: 0,
             steps,
+        }
+    }
+
+    #[test]
+    fn modifier_bindings_ignore_activators_parse_labels_and_sort_by_state_connection_id() {
+        let diagram = load(
+            r#"{
+              "version": 1,
+              "nodes": [
+                { "id": "src", "type": "source", "activationMode": "automatic" },
+                { "id": "ctrl", "type": "pool", "resources": { "default": 0 } },
+                { "id": "a", "type": "pool", "resources": { "default": 0 } },
+                { "id": "b", "type": "pool", "resources": { "default": 0 } }
+              ],
+              "connections": [
+                { "id": "feed_a", "kind": "resource", "originId": "src", "targetId": "a", "label": "1" },
+                { "id": "feed_b", "kind": "resource", "originId": "src", "targetId": "b", "label": "2" },
+                { "id": "z_node_mod", "kind": "state", "originId": "a", "targetId": "b", "label": "-1/2" },
+                { "id": "a_label_mod", "kind": "state", "originId": "ctrl", "targetId": "feed_a", "label": "+3" },
+                { "id": "gate_src", "kind": "state", "originId": "ctrl", "targetId": "src", "label": ">=1" }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        let (bindings, label_rates) = build_modifier_bindings(&diagram).unwrap();
+
+        assert_eq!(
+            bindings
+                .iter()
+                .map(|binding| binding.state_connection_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a_label_mod", "z_node_mod"]
+        );
+        assert_eq!(bindings[0].target_kind, ModifierTargetKind::Label);
+        assert_eq!(bindings[0].origin_pool_id, "ctrl");
+        assert_eq!(bindings[0].target_id, "feed_a");
+        assert_eq!(bindings[0].modifier.numerator, 3);
+        assert_eq!(bindings[0].modifier.denominator, 1);
+        assert_eq!(bindings[1].target_kind, ModifierTargetKind::Node);
+        assert_eq!(bindings[1].origin_pool_id, "a");
+        assert_eq!(bindings[1].target_id, "b");
+        assert_eq!(bindings[1].modifier.numerator, -1);
+        assert_eq!(bindings[1].modifier.denominator, 2);
+        assert_eq!(label_rates.get("feed_a"), Some(&1));
+        assert!(!label_rates.contains_key("feed_b"));
+    }
+
+    #[test]
+    fn modifier_label_rates_initialize_from_canonical_fixed_labels_syntactically() {
+        let diagram = load(
+            r#"{
+              "version": 1,
+              "nodes": [
+                { "id": "src", "type": "source", "activationMode": "automatic" },
+                { "id": "a", "type": "pool", "resources": { "default": 0 } },
+                { "id": "b", "type": "pool", "resources": { "default": 0 } }
+              ],
+              "connections": [
+                { "id": "zero", "kind": "resource", "originId": "src", "targetId": "a", "label": "0" },
+                { "id": "fixed", "kind": "resource", "originId": "src", "targetId": "b", "label": "12" },
+                { "id": "mod_fixed", "kind": "state", "originId": "a", "targetId": "fixed", "label": "-2" },
+                { "id": "mod_zero", "kind": "state", "originId": "b", "targetId": "zero", "label": "+1" }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        let (_bindings, label_rates) = build_modifier_bindings(&diagram).unwrap();
+
+        assert_eq!(label_rates.get("fixed"), Some(&12));
+        assert_eq!(label_rates.get("zero"), Some(&0));
+    }
+
+    #[test]
+    fn modifier_bindings_reject_fractional_label_modifiers() {
+        let mut diagram = load(
+            r#"{
+              "version": 1,
+              "nodes": [
+                { "id": "src", "type": "source", "activationMode": "automatic" },
+                { "id": "pool", "type": "pool", "resources": { "default": 0 } }
+              ],
+              "connections": [
+                { "id": "feed", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" }
+              ]
+            }"#,
+        )
+        .unwrap();
+        diagram.connections.push(crate::model::Connection {
+            id: "bad".to_string(),
+            kind: ConnectionKind::State,
+            origin_id: "pool".to_string(),
+            target_id: "feed".to_string(),
+            label: "+1/2".to_string(),
+        });
+
+        match build_modifier_bindings(&diagram) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter().any(|m| m.contains("integer modifier")),
+                "got: {v:?}"
+            ),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn modifier_bindings_reject_noncanonical_label_rate_without_flow_resolution() {
+        let mut diagram = load(
+            r#"{
+              "version": 1,
+              "defaultDie": 6,
+              "nodes": [
+                { "id": "src", "type": "source", "activationMode": "automatic" },
+                { "id": "pool", "type": "pool", "resources": { "default": 0 } }
+              ],
+              "connections": [
+                { "id": "dice", "kind": "resource", "originId": "src", "targetId": "pool", "label": "D" }
+              ]
+            }"#,
+        )
+        .unwrap();
+        diagram.connections.push(crate::model::Connection {
+            id: "mod_dice".to_string(),
+            kind: ConnectionKind::State,
+            origin_id: "pool".to_string(),
+            target_id: "dice".to_string(),
+            label: "+1".to_string(),
+        });
+
+        match build_modifier_bindings(&diagram) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter().any(|m| m.contains("cannot initialize")),
+                "got: {v:?}"
+            ),
+            other => panic!("expected Validation, got: {other:?}"),
         }
     }
 
