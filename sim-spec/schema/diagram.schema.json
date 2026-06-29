@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/mattsp1290/opensim/main/sim-spec/schema/diagram.schema.json",
   "title": "sim-spec Milestone 1 diagram",
-  "description": "Minimal diagram contract for Milestone 1: 'pool', 'source', 'drain', single-input/single-output 'converter', and 'endCondition' nodes with resource connections, automatic/passive drains, pool-to-source/drain/endCondition state activators, pool-to-passive-drain trigger state connections, pool-to-resource-connection label modifiers, pool-to-pool node modifiers, integer/all/dice flow-rate labels, comparison condition labels, trigger labels, and signed modifier labels. Normative companion: docs/contract-m1.md. Surface is deliberately minimal; do not pre-author other node types, label forms, colors, or connection kinds.",
+  "description": "Minimal diagram contract for Milestone 1: 'pool', 'source', 'drain', single-input/single-output 'converter', 'endCondition', and passive 'register' nodes with resource connections, automatic/passive drains, pool-to-source/drain/endCondition state activators, pool-to-register input bindings, register-to-source/drain/endCondition activators, pool-to-passive-drain trigger state connections, pool-to-resource-connection label modifiers, pool-to-pool node modifiers, integer/all/dice flow-rate labels, comparison condition labels, trigger labels, register-input labels, and signed modifier labels. Normative companion: docs/contract-m1.md. Surface is deliberately minimal; do not pre-author other node types, label forms, colors, or connection kinds.",
   "type": "object",
   "required": ["version", "nodes", "connections"],
   "additionalProperties": false,
@@ -35,14 +35,15 @@
   },
   "$defs": {
     "node": {
-      "description": "An M1 node is exactly one of a source, pool, drain, converter, or endCondition (discriminated by 'type').",
+      "description": "An M1 node is exactly one of a source, pool, drain, converter, endCondition, or passive register (discriminated by 'type').",
       "type": "object",
       "oneOf": [
         { "$ref": "#/$defs/sourceNode" },
         { "$ref": "#/$defs/poolNode" },
         { "$ref": "#/$defs/drainNode" },
         { "$ref": "#/$defs/converterNode" },
-        { "$ref": "#/$defs/endConditionNode" }
+        { "$ref": "#/$defs/endConditionNode" },
+        { "$ref": "#/$defs/registerNode" }
       ]
     },
     "sourceNode": {
@@ -155,6 +156,19 @@
         }
       }
     },
+    "registerNode": {
+      "type": "object",
+      "required": ["id", "type", "mode", "formula"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "const": "register" },
+        "label": { "type": "string" },
+        "mode": { "const": "passive" },
+        "formula": { "type": "string" },
+        "showInChart": { "type": "boolean" }
+      }
+    },
     "resources": {
       "type": "object",
       "required": ["default"],
@@ -202,17 +216,18 @@
         "kind": { "const": "state" },
         "originId": {
           "type": "string",
-          "description": "Origin node id. This increment permits only pool origins for state activators and modifiers; referential checks enforce those endpoint pairs."
+          "description": "Origin node id. This increment permits pool origins for state activators, modifiers, and register-input bindings, plus register origins for state activators; referential checks enforce those endpoint pairs."
         },
         "targetId": {
           "type": "string",
-          "description": "Target node id or resource connection id. This increment permits source, drain, and endCondition targets for state activators; pool targets for node modifiers; and fixed-integer resource-connection-id targets for label modifiers. Referential checks enforce those endpoint pairs."
+          "description": "Target node id or resource connection id. This increment permits source, drain, and endCondition targets for state activators; register targets for register-input bindings; pool targets for node modifiers; and fixed-integer resource-connection-id targets for label modifiers. Referential checks enforce those endpoint pairs."
         },
         "label": {
           "anyOf": [
             { "$ref": "#/$defs/conditionLabel" },
             { "$ref": "#/$defs/triggerLabel" },
-            { "$ref": "#/$defs/modifierLabel" }
+            { "$ref": "#/$defs/modifierLabel" },
+            { "$ref": "#/$defs/registerInputLabel" }
           ]
         }
       }
@@ -236,6 +251,11 @@
       "type": "string",
       "pattern": "^[*!]$",
       "description": "Trigger state-connection label. '*' fires a passive drain when the origin pool's single inbound fixed pull is satisfied; '!' fires it when that pull is not fully satisfied."
+    },
+    "registerInputLabel": {
+      "type": "string",
+      "pattern": "^[a-z]$",
+      "description": "Register input binding label. A single lowercase letter binds a pool origin to a passive register formula variable; endpoint pairing is enforced by validate."
     }
   }
 }

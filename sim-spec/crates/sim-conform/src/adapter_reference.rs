@@ -61,9 +61,12 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
             Node::Converter(_) => {
                 converter_buffer.insert(node.id(), 0);
             }
-            Node::Source(_) | Node::Drain(_) | Node::EndCondition(_) => {}
+            Node::Source(_) | Node::Drain(_) | Node::EndCondition(_) | Node::Register(_) => {}
         }
     }
+    let registers = collect_registers(diagram)?;
+    let initial_snapshot = value.clone();
+    evaluate_registers(&registers, &initial_snapshot, &mut value)?;
 
     // Series for exactly the charted nodes, seeded with the step-0 baseline.
     let mut series: BTreeMap<String, Vec<i64>> = BTreeMap::new();
@@ -109,7 +112,13 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
     let mut end_condition_id = None;
 
     for _step in 0..steps {
-        let snapshot = value.clone();
+        let mut snapshot = value.clone();
+        evaluate_registers(&registers, &value, &mut snapshot)?;
+        for register in &registers {
+            if let Some(current) = snapshot.get(register.id.as_str()).copied() {
+                value.insert(register.id.as_str(), current);
+            }
+        }
         let inhibited = inhibited_nodes(&node_activators, &snapshot);
         let mut inbound: BTreeMap<&str, i64> = BTreeMap::new();
         let mut outbound: BTreeMap<&str, i64> = BTreeMap::new();
@@ -288,16 +297,17 @@ fn simulate(diagram: &Diagram, steps: u64, seed: u64) -> Result<AdapterOutput, A
             *total = total.saturating_add(pulled);
         }
 
-        for (pool_id, current) in value.iter_mut() {
+        for pool_id in pool_limits.keys() {
             let start = snapshot.get(pool_id).copied().unwrap_or(0);
             let next = start
                 .saturating_add(inbound.get(pool_id).copied().unwrap_or(0))
                 .saturating_sub(outbound.get(pool_id).copied().unwrap_or(0));
-            *current = next.max(0);
+            value.insert(pool_id, next.max(0));
         }
 
         let deltas: BTreeMap<&str, i64> = value
             .iter()
+            .filter(|(id, _)| pool_limits.contains_key(**id))
             .map(|(pool_id, current)| {
                 let start = snapshot.get(pool_id).copied().unwrap_or(0);
                 (*pool_id, current.saturating_sub(start))
@@ -406,6 +416,62 @@ struct NodeModifierBinding {
     modifier: Modifier,
 }
 
+struct RegisterBinding {
+    id: String,
+    formula: Formula,
+    inputs: BTreeMap<char, String>,
+}
+
+fn collect_registers(diagram: &Diagram) -> Result<Vec<RegisterBinding>, AdapterError> {
+    let mut registers = Vec::new();
+    for node in &diagram.nodes {
+        let Node::Register(register) = node else {
+            continue;
+        };
+        let mut inputs = BTreeMap::new();
+        for conn in diagram
+            .connections
+            .iter()
+            .filter(|c| c.kind == "state" && c.target_id == register.id)
+        {
+            if let Some(letter) = register_input_letter(&conn.label) {
+                inputs.insert(letter, conn.origin_id.clone());
+            }
+        }
+        registers.push(RegisterBinding {
+            id: register.id.clone(),
+            formula: parse_formula(&register.formula)?,
+            inputs,
+        });
+    }
+    registers.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(registers)
+}
+
+fn evaluate_registers<'a>(
+    registers: &'a [RegisterBinding],
+    source: &BTreeMap<&str, i64>,
+    target: &mut BTreeMap<&'a str, i64>,
+) -> Result<(), AdapterError> {
+    for register in registers {
+        let mut env = BTreeMap::new();
+        for variable in register.formula.variables() {
+            let Some(origin_pool) = register.inputs.get(&variable) else {
+                return Err(AdapterError::Protocol(format!(
+                    "reference adapter: register '{}' formula references undeclared input '{}'",
+                    register.id, variable
+                )));
+            };
+            env.insert(
+                variable,
+                source.get(origin_pool.as_str()).copied().unwrap_or(0),
+            );
+        }
+        target.insert(register.id.as_str(), register.formula.evaluate(&env));
+    }
+    Ok(())
+}
+
 fn collect_modifiers(diagram: &Diagram) -> Result<Modifiers, AdapterError> {
     let mut label = Vec::new();
     let mut node = Vec::new();
@@ -446,7 +512,7 @@ fn collect_modifiers(diagram: &Diagram) -> Result<Modifiers, AdapterError> {
 fn collect_node_activators(diagram: &Diagram) -> Result<Vec<NodeActivator>, AdapterError> {
     let mut activators = Vec::new();
     for conn in diagram.connections.iter().filter(|c| c.kind == "state") {
-        if is_trigger_label(&conn.label) {
+        if is_trigger_label(&conn.label) || is_register_input_label(&conn.label) {
             continue;
         }
         let target = diagram.nodes.iter().find(|n| n.id() == conn.target_id);
@@ -607,7 +673,11 @@ fn accepted_by_target(
 fn is_automatic_source(node: &Node) -> bool {
     match node {
         Node::Source(s) => matches!(s.activation_mode.as_deref(), None | Some("automatic")),
-        Node::Pool(_) | Node::Drain(_) | Node::Converter(_) | Node::EndCondition(_) => false,
+        Node::Pool(_)
+        | Node::Drain(_)
+        | Node::Converter(_)
+        | Node::EndCondition(_)
+        | Node::Register(_) => false,
     }
 }
 
@@ -623,12 +693,30 @@ enum PullRate {
 fn is_automatic_drain(node: &Node) -> bool {
     match node {
         Node::Drain(d) => matches!(d.activation_mode.as_deref(), None | Some("automatic")),
-        Node::Source(_) | Node::Pool(_) | Node::Converter(_) | Node::EndCondition(_) => false,
+        Node::Source(_)
+        | Node::Pool(_)
+        | Node::Converter(_)
+        | Node::EndCondition(_)
+        | Node::Register(_) => false,
     }
 }
 
 fn is_trigger_label(label: &str) -> bool {
     matches!(label, "*" | "!")
+}
+
+fn is_register_input_label(label: &str) -> bool {
+    register_input_letter(label).is_some()
+}
+
+fn register_input_letter(label: &str) -> Option<char> {
+    let mut chars = label.chars();
+    let letter = chars.next()?;
+    if chars.next().is_none() && letter.is_ascii_lowercase() {
+        Some(letter)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -690,6 +778,196 @@ fn parse_condition(label: &str) -> Result<Condition, AdapterError> {
         ))
     })?;
     Ok(Condition { op, threshold })
+}
+
+#[derive(Clone)]
+struct Formula {
+    terms: Vec<FormulaTerm>,
+}
+
+#[derive(Clone, Copy)]
+struct FormulaTerm {
+    variable: char,
+    op: ConditionOp,
+    threshold: i64,
+}
+
+impl Formula {
+    fn evaluate(&self, env: &BTreeMap<char, i64>) -> i64 {
+        if self.terms.iter().all(|term| {
+            let value = env.get(&term.variable).copied().unwrap_or(0);
+            Condition {
+                op: term.op,
+                threshold: term.threshold,
+            }
+            .evaluate(value)
+        }) {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn variables(&self) -> BTreeSet<char> {
+        self.terms.iter().map(|term| term.variable).collect()
+    }
+}
+
+fn parse_formula(formula: &str) -> Result<Formula, AdapterError> {
+    FormulaParser::new(formula).parse()
+}
+
+struct FormulaParser<'a> {
+    input: &'a str,
+    pos: usize,
+    terms: Vec<FormulaTerm>,
+}
+
+impl<'a> FormulaParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            input,
+            pos: 0,
+            terms: Vec::new(),
+        }
+    }
+
+    fn parse(mut self) -> Result<Formula, AdapterError> {
+        self.skip_ws();
+        if self.at_end() {
+            return Err(AdapterError::Protocol(
+                "reference adapter: empty register formula".to_string(),
+            ));
+        }
+        self.parse_term()?;
+        loop {
+            self.skip_ws();
+            if self.at_end() {
+                return Ok(Formula { terms: self.terms });
+            }
+            if !self.consume_keyword("and") {
+                return Err(AdapterError::Protocol(format!(
+                    "reference adapter: invalid register formula '{}'",
+                    self.input
+                )));
+            }
+            self.skip_ws();
+            if self.at_end() {
+                return Err(AdapterError::Protocol(format!(
+                    "reference adapter: invalid register formula '{}'",
+                    self.input
+                )));
+            }
+            self.parse_term()?;
+        }
+    }
+
+    fn parse_term(&mut self) -> Result<(), AdapterError> {
+        self.skip_ws();
+        let Some(variable) = self.peek_char() else {
+            return Err(AdapterError::Protocol(format!(
+                "reference adapter: invalid register formula '{}'",
+                self.input
+            )));
+        };
+        if !variable.is_ascii_lowercase() {
+            return Err(AdapterError::Protocol(format!(
+                "reference adapter: invalid register formula '{}'",
+                self.input
+            )));
+        }
+        self.pos += variable.len_utf8();
+        if self.peek_char().is_some_and(|c| c.is_ascii_alphabetic()) {
+            return Err(AdapterError::Protocol(format!(
+                "reference adapter: invalid register formula '{}'",
+                self.input
+            )));
+        }
+
+        self.skip_ws();
+        let Some(op) = self.consume_op() else {
+            return Err(AdapterError::Protocol(format!(
+                "reference adapter: invalid register formula '{}'",
+                self.input
+            )));
+        };
+
+        self.skip_ws();
+        let start = self.pos;
+        if self.peek_char() == Some('-') {
+            self.pos += 1;
+        }
+        while self.peek_char().is_some_and(|c| c.is_ascii_digit()) {
+            self.pos += 1;
+        }
+        let literal = &self.input[start..self.pos];
+        if !is_canonical_signed_integer(literal) {
+            return Err(AdapterError::Protocol(format!(
+                "reference adapter: invalid register formula '{}'",
+                self.input
+            )));
+        }
+        let threshold = literal.parse::<i64>().map_err(|e| {
+            AdapterError::Protocol(format!(
+                "reference adapter: invalid register formula '{}': {e}",
+                self.input
+            ))
+        })?;
+        self.terms.push(FormulaTerm {
+            variable,
+            op,
+            threshold,
+        });
+        Ok(())
+    }
+
+    fn consume_op(&mut self) -> Option<ConditionOp> {
+        for (text, op) in [
+            ("==", ConditionOp::Eq),
+            ("!=", ConditionOp::Ne),
+            (">=", ConditionOp::Ge),
+            ("<=", ConditionOp::Le),
+            (">", ConditionOp::Gt),
+            ("<", ConditionOp::Lt),
+        ] {
+            if self.input[self.pos..].starts_with(text) {
+                self.pos += text.len();
+                return Some(op);
+            }
+        }
+        None
+    }
+
+    fn consume_keyword(&mut self, keyword: &str) -> bool {
+        if self.input[self.pos..].starts_with(keyword) {
+            self.pos += keyword.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.peek_char().is_some_and(char::is_whitespace) {
+            self.pos += self.peek_char().unwrap().len_utf8();
+        }
+    }
+
+    fn peek_char(&self) -> Option<char> {
+        self.input[self.pos..].chars().next()
+    }
+
+    fn at_end(&self) -> bool {
+        self.pos >= self.input.len()
+    }
+}
+
+fn is_canonical_signed_integer(value: &str) -> bool {
+    if let Some(rest) = value.strip_prefix('-') {
+        is_canonical_positive_integer(rest)
+    } else {
+        is_canonical_integer_label(value)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1127,6 +1405,27 @@ mod tests {
         })
     }
 
+    fn passive_register_end_condition_diagram() -> serde_json::Value {
+        serde_json::json!({
+            "version": 1,
+            "nodes": [
+                { "id": "sp", "type": "source", "activationMode": "automatic" },
+                { "id": "p", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+                { "id": "q", "type": "pool", "showInChart": true, "resources": { "default": 5 } },
+                { "id": "dq", "type": "drain", "activationMode": "automatic" },
+                { "id": "reg", "type": "register", "mode": "passive", "formula": "a>3 and b==0", "showInChart": true },
+                { "id": "done", "type": "endCondition" }
+            ],
+            "connections": [
+                { "id": "sp_p", "kind": "resource", "originId": "sp", "targetId": "p", "label": "1" },
+                { "id": "q_dq", "kind": "resource", "originId": "q", "targetId": "dq", "label": "1" },
+                { "id": "p_reg", "kind": "state", "originId": "p", "targetId": "reg", "label": "a" },
+                { "id": "q_reg", "kind": "state", "originId": "q", "targetId": "reg", "label": "b" },
+                { "id": "reg_done", "kind": "state", "originId": "reg", "targetId": "done", "label": ">=1" }
+            ]
+        })
+    }
+
     #[test]
     fn golden_tap_and_bucket() {
         let out = ReferenceAdapter
@@ -1483,6 +1782,28 @@ mod tests {
         let out = ReferenceAdapter.run(&input(diagram, 5)).unwrap();
         assert_eq!(out.series["ctrl"], vec![0, 1, 2, 3, 4, 5]);
         assert_eq!(out.series["tank"], vec![0, 2, 4, 6, 7, 8]);
+    }
+
+    #[test]
+    fn passive_register_drives_end_condition_worked_fixture() {
+        let out = ReferenceAdapter
+            .run(&input(passive_register_end_condition_diagram(), 6))
+            .unwrap();
+        assert_eq!(out.series["p"], vec![0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(out.series["q"], vec![5, 4, 3, 2, 1, 0, 0]);
+        assert_eq!(out.series["reg"], vec![0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(out.end_condition_id.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn passive_register_reads_start_of_step_not_post_commit() {
+        let out = ReferenceAdapter
+            .run(&input(passive_register_end_condition_diagram(), 5))
+            .unwrap();
+        assert_eq!(out.series["p"], vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(out.series["q"], vec![5, 4, 3, 2, 1, 0]);
+        assert_eq!(out.series["reg"], vec![0, 0, 0, 0, 0, 0]);
+        assert_eq!(out.end_condition_id, None);
     }
 
     #[test]

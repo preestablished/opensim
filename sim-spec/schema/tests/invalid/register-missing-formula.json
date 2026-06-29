@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "p", "type": "pool", "resources": { "default": 0 } },
+    { "id": "reg", "type": "register", "mode": "passive" },
+    { "id": "done", "type": "endCondition" }
+  ],
+  "connections": [
+    { "id": "p_reg", "kind": "state", "originId": "p", "targetId": "reg", "label": "a" },
+    { "id": "reg_done", "kind": "state", "originId": "reg", "targetId": "done", "label": ">=1" }
+  ]
+}

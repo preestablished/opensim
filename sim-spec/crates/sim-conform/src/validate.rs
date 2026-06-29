@@ -140,6 +140,8 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
     let mut converter_outbound = BTreeMap::<&str, usize>::new();
     let mut trigger_targets = BTreeMap::<&str, usize>::new();
     let mut activator_targets = BTreeMap::<&str, usize>::new();
+    let mut register_inputs = BTreeMap::<&str, BTreeSet<char>>::new();
+    let mut register_outputs = BTreeMap::<&str, usize>::new();
     let mut seen_node_ids = BTreeSet::<&str>::new();
     let mut duplicate_node_ids = BTreeSet::<&str>::new();
     let mut seen_connection_ids = BTreeSet::<&str>::new();
@@ -172,6 +174,15 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
         } else if let Node::Converter(_) = node {
             converter_inbound.insert(node.id(), 0);
             converter_outbound.insert(node.id(), 0);
+        } else if let Node::Register(register) = node {
+            register_inputs.insert(node.id(), BTreeSet::new());
+            register_outputs.insert(node.id(), 0);
+            if register.mode != "passive" {
+                out.push(format!(
+                    "register '{}': mode must be \"passive\"",
+                    register.id
+                ));
+            }
         }
     }
 
@@ -306,6 +317,68 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                 "connection {}: endpoint pair '{} -> {}' is not supported in M1",
                 c.id, c.origin_id, c.target_id
             )),
+            ("state", Some(Node::Pool(_)), Some(Node::Register(_))) => {
+                let Some(letter) = register_input_letter(&c.label) else {
+                    out.push(format!(
+                        "connection {}: register input label '{}' must be a single lowercase letter",
+                        c.id, c.label
+                    ));
+                    continue;
+                };
+                let inputs = register_inputs.entry(c.target_id.as_str()).or_default();
+                if !inputs.insert(letter) {
+                    out.push(format!(
+                        "register '{}': duplicate input letter '{}'",
+                        c.target_id, letter
+                    ));
+                }
+            }
+            ("state", Some(_), Some(Node::Register(_))) => {
+                if is_register_input_label(&c.label) {
+                    out.push(format!(
+                        "connection {}: register input origins must be pool nodes",
+                        c.id
+                    ));
+                } else {
+                    out.push(format!(
+                        "connection {}: register input label '{}' must be a single lowercase letter",
+                        c.id, c.label
+                    ));
+                }
+            }
+            ("state", Some(_), Some(_)) if is_register_input_label(&c.label) => {
+                out.push(format!(
+                    "connection {}: single-letter register input label '{}' must target a register",
+                    c.id, c.label
+                ));
+            }
+            (
+                "state",
+                Some(Node::Register(_)),
+                Some(Node::Source(_) | Node::Drain(_) | Node::EndCondition(_)),
+            ) => {
+                if !is_condition_label(&c.label) {
+                    out.push(format!(
+                        "connection {}: register-origin output label '{}' must be a condition label",
+                        c.id, c.label
+                    ));
+                } else {
+                    *register_outputs.entry(c.origin_id.as_str()).or_default() += 1;
+                    *activator_targets.entry(c.target_id.as_str()).or_default() += 1;
+                    if let Some(Node::Drain(drain)) = target {
+                        if is_passive_activation(drain.activation_mode.as_deref()) {
+                            out.push(format!(
+                                "connection {}: activators target only automatic drains; '{}' is passive",
+                                c.id, c.target_id
+                            ));
+                        }
+                    }
+                }
+            }
+            ("state", Some(Node::Register(_)), Some(_)) => out.push(format!(
+                "connection {}: register-origin outputs must be condition activators targeting source, automatic drain, or endCondition",
+                c.id
+            )),
             ("state", Some(Node::Pool(_)), Some(Node::Drain(drain)))
                 if is_trigger_label(&c.label) =>
             {
@@ -416,7 +489,7 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
             )),
             ("state", Some(_), Some(Node::Source(_) | Node::Drain(_) | Node::EndCondition(_))) => {
                 out.push(format!(
-                    "connection {}: activator origins must be pool nodes",
+                    "connection {}: activator origins must be pool nodes or register nodes",
                     c.id
                 ))
             }
@@ -488,6 +561,44 @@ fn referential_violations(diagram: &Diagram) -> Vec<String> {
                     "endCondition '{}' has {other_connections} non-activator connections; no other connections are allowed",
                     node.id()
                 ));
+            }
+        }
+        if let Node::Register(register) = node {
+            let input_letters = register_inputs
+                .get(node.id())
+                .cloned()
+                .unwrap_or_else(BTreeSet::new);
+            if input_letters.is_empty() {
+                out.push(format!(
+                    "register '{}' has no input state connections; at least one is required",
+                    node.id()
+                ));
+            }
+            let output_count = register_outputs.get(node.id()).copied().unwrap_or(0);
+            if output_count == 0 {
+                out.push(format!(
+                    "register '{}' has no output activator state connections; at least one is required",
+                    node.id()
+                ));
+            }
+            match parse_register_formula_vars(&register.formula) {
+                Ok(vars) => {
+                    for missing in vars.difference(&input_letters) {
+                        out.push(format!(
+                            "register '{}': formula references undeclared input letter '{}'",
+                            node.id(),
+                            missing
+                        ));
+                    }
+                    for unused in input_letters.difference(&vars) {
+                        out.push(format!(
+                            "register '{}': input letter '{}' is not referenced by formula",
+                            node.id(),
+                            unused
+                        ));
+                    }
+                }
+                Err(e) => out.push(format!("register '{}': invalid formula: {e}", node.id())),
             }
         }
     }
@@ -570,6 +681,20 @@ fn is_trigger_label(label: &str) -> bool {
     matches!(label, "*" | "!")
 }
 
+fn is_register_input_label(label: &str) -> bool {
+    register_input_letter(label).is_some()
+}
+
+fn register_input_letter(label: &str) -> Option<char> {
+    let mut chars = label.chars();
+    let letter = chars.next()?;
+    if chars.next().is_none() && letter.is_ascii_lowercase() {
+        Some(letter)
+    } else {
+        None
+    }
+}
+
 fn is_passive_activation(mode: Option<&str>) -> bool {
     matches!(mode, Some("passive"))
 }
@@ -594,6 +719,130 @@ fn is_canonical_positive_integer(value: &str) -> bool {
             rest.iter().all(|b| b.is_ascii_digit())
         }
         _ => false,
+    }
+}
+
+fn parse_register_formula_vars(formula: &str) -> Result<BTreeSet<char>, String> {
+    let mut parser = FormulaParser::new(formula);
+    parser.parse_vars()
+}
+
+struct FormulaParser<'a> {
+    input: &'a str,
+    pos: usize,
+    vars: BTreeSet<char>,
+}
+
+impl<'a> FormulaParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            input,
+            pos: 0,
+            vars: BTreeSet::new(),
+        }
+    }
+
+    fn parse_vars(&mut self) -> Result<BTreeSet<char>, String> {
+        self.skip_ws();
+        if self.at_end() {
+            return Err("empty formula".to_string());
+        }
+        self.parse_term()?;
+        loop {
+            self.skip_ws();
+            if self.at_end() {
+                return Ok(std::mem::take(&mut self.vars));
+            }
+            if !self.consume_keyword("and") {
+                return Err(format!("expected 'and' at byte {}", self.pos));
+            }
+            self.skip_ws();
+            if self.at_end() {
+                return Err("expected comparison after 'and'".to_string());
+            }
+            self.parse_term()?;
+        }
+    }
+
+    fn parse_term(&mut self) -> Result<(), String> {
+        self.skip_ws();
+        let Some(var) = self.peek_char() else {
+            return Err("expected variable".to_string());
+        };
+        if !var.is_ascii_lowercase() {
+            return Err(format!(
+                "expected single-letter variable at byte {}",
+                self.pos
+            ));
+        }
+        self.pos += var.len_utf8();
+        if self.peek_char().is_some_and(|c| c.is_ascii_alphabetic()) {
+            return Err(format!(
+                "variables must be single lowercase letters at byte {}",
+                self.pos
+            ));
+        }
+        self.vars.insert(var);
+
+        self.skip_ws();
+        if self.consume_op().is_none() {
+            return Err(format!("expected comparison operator at byte {}", self.pos));
+        }
+
+        self.skip_ws();
+        let start = self.pos;
+        if self.peek_char() == Some('-') {
+            self.pos += 1;
+        }
+        while self.peek_char().is_some_and(|c| c.is_ascii_digit()) {
+            self.pos += 1;
+        }
+        let literal = &self.input[start..self.pos];
+        if !is_canonical_signed_integer(literal) {
+            return Err(format!("invalid integer literal at byte {start}"));
+        }
+        Ok(())
+    }
+
+    fn consume_op(&mut self) -> Option<&'static str> {
+        for op in ["==", "!=", ">=", "<=", ">", "<"] {
+            if self.input[self.pos..].starts_with(op) {
+                self.pos += op.len();
+                return Some(op);
+            }
+        }
+        None
+    }
+
+    fn consume_keyword(&mut self, keyword: &str) -> bool {
+        if self.input[self.pos..].starts_with(keyword) {
+            self.pos += keyword.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.peek_char().is_some_and(char::is_whitespace) {
+            self.pos += self.peek_char().unwrap().len_utf8();
+        }
+    }
+
+    fn peek_char(&self) -> Option<char> {
+        self.input[self.pos..].chars().next()
+    }
+
+    fn at_end(&self) -> bool {
+        self.pos >= self.input.len()
+    }
+}
+
+fn is_canonical_signed_integer(value: &str) -> bool {
+    if let Some(rest) = value.strip_prefix('-') {
+        is_canonical_positive_integer(rest)
+    } else {
+        is_canonical_non_negative_integer(value)
     }
 }
 

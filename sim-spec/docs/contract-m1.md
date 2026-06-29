@@ -28,14 +28,19 @@ a quick run after the first satisfying committed step. The Activator extension
 also lets pool-to-source and pool-to-drain state activators gate whether those
 automatic nodes fire during a step. The Modifier extension adds pool-origin
 state modifiers: label modifiers target fixed-integer resource connection rates,
-and node modifiers target pool values. Anything beyond that slice (other node
-types, label forms other than integers/`"all"`/dice/comparison activators/signed
-modifiers, colors beyond the implicit default, state connections other than
-pool-to-source/pool-to-drain/pool-to-endCondition activators plus pool-origin
-label and node modifiers, `flowMode`, multi-input/output converters, converter
+and node modifiers target pool values. The passive Register extension adds a
+`register` node that evaluates a single-letter-input formula in step 2 and can
+drive source, automatic drain, or endCondition activators. Anything beyond that
+slice (other node types, label forms other than integers/`"all"`/dice/comparison
+activators/signed modifiers/single-letter register inputs, colors beyond the
+implicit default, state connections other than pool-to-source/pool-to-drain/
+pool-to-endCondition/register-to-source/register-to-drain/register-to-
+endCondition activators plus pool-origin label and node modifiers and
+pool-to-register inputs, `flowMode`, multi-input/output converters, converter
 charting, `"all"` on converter connections, activator-gated converters or pools,
-registers, triggers, or batch end-condition aggregation) is **out of scope** and
-must not be pre-authored.
+interactive registers, register-to-register inputs, register dependency ordering,
+or batch end-condition aggregation) is **out of scope** and must not be
+pre-authored.
 
 ---
 
@@ -70,9 +75,10 @@ M1 uses only the directly-observable subset of the two-phase synchronous step
 model from `02-simulation-engine.md`. M1 supports the original `source → pool`
 topology, the bathtub topology `source → pool → drain`, pool-to-pool pull
 connections with optional capacity on pools, and the single-input/single-output
-converter topology `pool → converter → pool`. It still has no multi-inbound
-capacity contention. The step model is therefore still a small snapshot/stage/
-commit subset:
+converter topology `pool → converter → pool`, plus passive registers that read
+pool inputs and drive activators. It still has no multi-inbound capacity
+contention. The step model is therefore still a small snapshot/stage/commit
+subset:
 
 **Step 0 (baseline, no firing).**
 Record each charted node's initial value. For the M1 `pool`, that is the sum of
@@ -83,27 +89,43 @@ its initial `resources` counts (= `resources["default"]`, see §3).
 1. Capture the **start-of-step snapshot** of every pool's held resources before
    any source push or drain pull is staged. All flow availability for this step is
    read from that snapshot, not from earlier movements staged in the same step.
-2. Identify every node whose `activationMode` is `"automatic"`. In M1 the
+2. Evaluate every passive `register` against the start-of-step snapshot before
+   eligibility or flow. Each inbound pool-to-register state connection is labelled
+   by a distinct single lowercase letter (`a`, `b`, ...), and those letters bind
+   to the origin pools' start-of-step snapshot values. The M1 formula grammar is
+   exactly a conjunction of one or more comparison terms:
+   `VAR OP INT (and VAR OP INT)*`, where `VAR` is a single lowercase letter,
+   `OP` is one of `==`, `!=`, `<`, `<=`, `>`, or `>=`, and `INT` is an integer
+   literal. Variable values are truncated toward zero before comparison. The
+   register exposes numeric boolean output: `1` when every comparison holds, else
+   `0`. A register's value is fixed for the whole step once computed; it is not
+   recomputed after resource commit or modifiers. Therefore an activator or
+   endCondition reading a register reacts to the inputs' start-of-step values,
+   creating deliberate one-step control latency. Step 0 records a passive
+   register baseline computed from the initial snapshot.
+3. Identify every node whose `activationMode` is `"automatic"`. In M1 the
    **`source`** and automatic **`drain`** may fire in the automatic pass and may
    be activator-gated. A drain whose `activationMode` is `"passive"` never fires
-   automatically: it stages no pull in step 5 unless a trigger fires it later in
-   the same step. `activationMode` is meaningful only on sources, drains, and
-   converters (see §3); a `pool` omits it and never fires.
-3. Evaluate inbound state activators that target **`source`** or automatic
+   automatically: it stages no pull during ordinary pull staging unless a trigger
+   fires it later in the same step. `activationMode` is meaningful only on
+   sources, drains, and converters (see §3); a `pool` omits it and never fires.
+4. Evaluate inbound state activators that target **`source`** or automatic
    **`drain`** nodes against the start-of-step snapshot. Each activator's origin
-   must be a pool, and its comparison condition reads that origin pool's
-   snapshot value. A source or automatic drain with one or more activators fires
-   this step iff **all** its activators evaluate true; a source or automatic
-   drain with no activators fires unconditionally. Inhibition only suppresses
-   that node's firing for this step: it stages no flow, changes no values
-   directly, and consumes no PRNG. Passive drains do not accept activators.
-4. A firing **`source`** is **push-out only** with an **unlimited internal
+   must be a pool or register. A pool-origin activator reads that origin pool's
+   start-of-step snapshot value; a register-origin activator reads the register
+   value computed in step 2. A source or automatic drain with one or more
+   activators fires this step iff **all** its activators evaluate true; a source
+   or automatic drain with no activators fires unconditionally. Inhibition only
+   suppresses that node's firing for this step: it stages no flow, changes no
+   values directly, and consumes no PRNG. Passive drains do not accept
+   activators.
+5. A firing **`source`** is **push-out only** with an **unlimited internal
    supply** — it never depletes and never stalls. For each of its outgoing
    `resource` connections, it emits exactly `r` units into the connection's
    target, where `r` is the connection's evaluated flow rate (the parsed
    `label`, see §3 and §4). In M1 each source output targets a pool, and `"all"`
    is not a valid source-to-pool label.
-5. A **pull connection** is pool-to-drain, pool-to-pool, or pool-to-converter.
+6. A **pull connection** is pool-to-drain, pool-to-pool, or pool-to-converter.
    It evaluates the connection's flow-rate label against the **origin pool's
    start-of-step snapshot**:
    - an integer label pulls `min(r, snapshot)` units, where `r` is the parsed
@@ -116,7 +138,7 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    measured on the accepted amount delivered into the origin pool: the origin's
    single inbound fixed-integer pull is satisfied when the accepted amount equals
    that connection's evaluated fixed integer rate.
-6. A **`converter`** is automatic and has exactly one pool input and one pool
+7. A **`converter`** is automatic and has exactly one pool input and one pool
    output. Let `q` be the evaluated input label and `p` the evaluated output
    label. The input `q` is both the per-step pull cap and the per-conversion
    requirement. The converter's integer buffer starts at `0` at the beginning of
@@ -127,7 +149,7 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    stages `conversions * p` inbound to the output pool in the same step; and
    commits `buffer = buffer_after - conversions * q`. Converter output obeys the
    target pool's capacity rule below. A converter has no chartable value series.
-7. Propagate trigger state connections after resource staging and before
+8. Propagate trigger state connections after resource staging and before
    modifiers. A trigger's origin is a pool whose single inbound resource pull
    connection is its input. A forward trigger (`*`) fires its target passive
    drain when that input is satisfied; a reverse trigger (`!`) fires it when the
@@ -137,7 +159,7 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    destruction in the current step. Each passive drain fires at most once per
    step. Trigger labels consume no PRNG, are not driven by `deltaS`, and are not
    deferred to the next step.
-8. Apply pool capacity/overflow and commit all staged source pushes and pulls
+9. Apply pool capacity/overflow and commit all staged source pushes and pulls
    together. A pool with no `capacity` accepts all inbound. A pool with
    `capacity` has
    start-of-step free space `capacity - snapshot` clamped at zero. Inbound to
@@ -152,7 +174,7 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    Commit code must defensively clamp at zero rather than allowing a negative
    pool value; with the snapshot rules above, conforming M1 diagrams should not
    need that clamp.
-9. Compute modifier effects from this step's resource-committed values. For a
+10. Compute modifier effects from this step's resource-committed values. For a
    modifier whose origin pool is `S`, define
    `deltaS(t) = committed_value(end of step t) - snapshot_value(start of step t)`.
    A **label modifier** is a `state` connection from a pool to a resource
@@ -172,11 +194,12 @@ its initial `resources` counts (= `resources["default"]`, see §3).
    connection ids; a modifier target resolves to a resource connection only when
    no node has that id. Modifier chaining is out of scope: a modifier origin pool
    must not itself be the target of a node modifier.
-10. Record the committed value for every charted node. Then evaluate every
-   `endCondition` activator against its origin pool's committed value. If any
-   activator is true, the run halts immediately after recording step `t`.
-   Multiple same-step fires are resolved by reporting the lexicographically
-   smallest endCondition node id.
+11. Record the committed value for every charted node. Then evaluate every
+   `endCondition` activator. Pool-origin endCondition activators read the
+   committed pool value after recording; register-origin endCondition activators
+   read the step-2 register value fixed for this step. If any activator is true,
+   the run halts immediately after recording step `t`. Multiple same-step fires
+   are resolved by reporting the lexicographically smallest endCondition node id.
 
 A pool's **value at any step** is defined as the **sum of its per-color
 `resources` counts**. In M1 the only color is the implicit `"default"`, so a
@@ -314,6 +337,36 @@ applies `0`; for `deltaS = 0`, any fractional modifier applies `0`.
 
 `o` series = **`[7, 8, 9, 10, 11]`**; `dec` series =
 **`[8, 6, 4, 2, 0]`**; `same` series = **`[5, 5, 5, 5, 5]`**.
+
+### Worked instance — passive register drives an end condition
+
+Source `sp` pushes `1` per step into pool `p`, which starts at `0`. Pool `q`
+starts at `5` and automatic drain `dq` pulls `1` per step from it. Passive
+register `reg` has formula `a>3 and b==0`; input `a` is bound by `p -> reg`,
+and input `b` is bound by `q -> reg`. End condition `done` reads `reg >= 1`.
+`run.steps = 6`.
+
+The register is evaluated at step 2 from the start-of-step snapshot before any
+same-step source fill or drain pull. Its value is fixed for the whole step and
+is not recomputed after commit. The predicate first becomes true for the
+committed pool state after step 5 (`p=5`, `q=0`), so the register and the end
+condition react on step 6. The end condition therefore fires at step 6, not step
+5.
+
+| step | start `p` | start `q` | register eval `a>3 and b==0` | staged resource flow | recorded `p` | recorded `q` | recorded `reg` | end-condition check |
+|-----:|----------:|----------:|-------------------------------|----------------------|-------------:|-------------:|---------------:|---------------------|
+| 0 | 0 | 5 | baseline: false | no firing | 0 | 5 | 0 | no check |
+| 1 | 0 | 5 | false | `sp` fills 1, `dq` drains 1 | 1 | 4 | 0 | false |
+| 2 | 1 | 4 | false | `sp` fills 1, `dq` drains 1 | 2 | 3 | 0 | false |
+| 3 | 2 | 3 | false | `sp` fills 1, `dq` drains 1 | 3 | 2 | 0 | false |
+| 4 | 3 | 2 | false | `sp` fills 1, `dq` drains 1 | 4 | 1 | 0 | false |
+| 5 | 4 | 1 | false (`b != 0`) | `sp` fills 1, `dq` drains 1 | 5 | 0 | 0 | false |
+| 6 | 5 | 0 | true | `sp` fills 1, `dq` drains 0 | 6 | 0 | 1 | `done` true |
+
+`p` series = **`[0, 1, 2, 3, 4, 5, 6]`**; `q` series =
+**`[5, 4, 3, 2, 1, 0, 0]`**; `reg` series =
+**`[0, 0, 0, 0, 0, 0, 1]`**; adapter output includes
+**`"endConditionId": "done"`**.
 
 **Determinism.** M1 includes dice labels, so `run.seed` is behaviorally
 significant. A conforming adapter must produce byte-identical dice streams from
@@ -488,9 +541,10 @@ shape. Node and connection objects are held in two arrays under the fixed keys
 **Version decision for additive node/connection additions.** Drain nodes,
 pool-to-drain resource connections, the `"all"` flow-rate label, capacity
 fields, pool-to-pool pulls, dice labels, Multiple Run fixtures, converter nodes,
-endCondition nodes, state end-condition activators, and state activators that
-gate source/drain firing are additive to the original source-to-pool contract:
-existing version-1 diagrams continue to validate and keep the same meaning.
+endCondition nodes, state end-condition activators, state activators that gate
+source/drain firing, triggers, modifiers, and passive register nodes are
+additive to the original source-to-pool contract: existing version-1 diagrams
+continue to validate and keep the same meaning.
 Schema, fixture, and adapter work therefore updates the version-1 contract rather
 than introducing parallel version-2 artifacts, and the schema continues to use
 `const: 1`. A future change must bump the version only when an existing valid
@@ -510,10 +564,12 @@ canonical structure rather than each inventing one.
 | Field | Required | M1 type / values | Meaning |
 |-------|:--------:|------------------|---------|
 | `id` | yes | string | Unique node id, referenced by connections. |
-| `type` | yes | `"pool"` \| `"source"` \| `"drain"` \| `"converter"` \| `"endCondition"` | The only five node types in M1. |
+| `type` | yes | `"pool"` \| `"source"` \| `"drain"` \| `"converter"` \| `"endCondition"` \| `"register"` | The only six node types in M1. |
 | `label` | no | string | Display name (human-facing; not the flow-rate label). |
 | `activationMode` | source/drain/converter: yes; pool: no | source/converter: `"automatic"`; drain: `"automatic"` \| `"passive"` | How a node is marked for firing. Passive is valid only on drains. Meaningful only on `source`, `drain`, and `converter`; a `pool` omits it. |
-| `showInChart` | no | boolean | Chart-recording flag (from `08`). **Schema-owned field.** When omitted it defaults to `false` (not charted). `true` is permitted **only on `pool` nodes** in M1 — a `source`, `drain`, `converter`, or `endCondition` carries no value series, so `showInChart: true` on those nodes is rejected. |
+| `mode` | register: yes; others: no | register: `"passive"` | Passive register mode. Interactive registers are out of scope. |
+| `formula` | register: yes; others: no | string | Passive register formula. M1 validates the conjunction-of-comparisons grammar described in §2. |
+| `showInChart` | no | boolean | Chart-recording flag (from `08`). **Schema-owned field.** When omitted it defaults to `false` (not charted). `true` is permitted on `pool` and `register` nodes in M1. A `source`, `drain`, `converter`, or `endCondition` carries no value series, so `showInChart: true` on those nodes is rejected. |
 
 ### Pool (additional field)
 
@@ -546,11 +602,27 @@ connections, and `"all"` on either converter connection are out of scope.
 ### End Condition (additional constraints)
 
 An `endCondition` has no `resources`, `capacity`, or `activationMode` fields and
-is not charted. It accepts exactly one inbound `state` connection from a pool;
-that connection's label is the activator condition. An endCondition has no
-resource endpoints and no outbound connections. The engine checks all
+is not charted. It accepts exactly one inbound `state` connection from a pool or
+register; that connection's label is the activator condition. An endCondition has
+no resource endpoints and no outbound connections. The engine checks all
 endConditions after each committed and recorded step; the first satisfying step
 halts the quick run and reports the firing node id in `endConditionId`.
+
+### Register (M1 subset)
+
+A `register` has `mode: "passive"` and a `formula`. It has no `resources`,
+`capacity`, or `activationMode` fields. Its inputs are state connections from
+pools to the register. Each input label is a distinct single lowercase letter
+(`[a-z]`) that binds the origin pool's start-of-step snapshot value to the same
+variable name in `formula`. Every variable referenced by `formula` must have a
+matching input letter, and every declared input letter must be referenced by the
+formula.
+
+A passive register's output is a state connection from the register to a
+`source`, automatic `drain`, or `endCondition`, carrying a condition label. The
+condition reads the register's numeric value: `1` for formula true, `0` for
+formula false in this M1 slice. Register inputs are pools only; register-to-
+register dependencies and interactive registers are out of scope.
 
 > **Note on the default color id.** `10-data-model-and-persistence.md` illustrates
 > a multi-color palette whose example default color has id `"black"`. M1 does not
@@ -603,23 +675,27 @@ connection, and initial resources must not exceed declared capacity.
 |-------|:--------:|------------------|---------|
 | `id` | yes | string | Unique connection id. |
 | `kind` | yes | `"state"` | State connections move no resources. |
-| `originId` | yes | string | Must reference a **`pool`** in this increment. |
-| `targetId` | yes | string | Must reference a **`source`**, automatic **`drain`**, or **`endCondition`** node for an activator; a passive **`drain`** for a trigger; a **`pool`** node for a node modifier; or a **resource connection id** for a label modifier. |
-| `label` | yes | condition, trigger, or modifier string | Activator condition over the origin pool's value, trigger label `*`/`!`, or signed modifier magnitude. |
+| `originId` | yes | string | Must reference a **`pool`** for register inputs, triggers, and modifiers; or a **`pool`** or **`register`** for activators. |
+| `targetId` | yes | string | Must reference a **`source`**, automatic **`drain`**, or **`endCondition`** node for an activator; a passive **`drain`** for a trigger; a **`register`** for a register-input binding; a **`pool`** node for a node modifier; or a **resource connection id** for a label modifier. |
+| `label` | yes | condition, trigger, modifier, or register-input string | Activator condition over the origin pool/register value, trigger label `*`/`!`, signed modifier magnitude, or register input binding letter. |
 
 The valid M1 state endpoint pairs are **pool-to-source activator**,
 **pool-to-automatic-drain activator**, **pool-to-passive-drain trigger**,
-**pool-to-endCondition**, **pool-to-pool node modifier**, and
+**pool-to-endCondition**, **pool-to-register input binding**,
+**register-to-source activator**, **register-to-automatic-drain activator**,
+**register-to-endCondition activator**, **pool-to-pool node modifier**, and
 **pool-to-resource-connection label modifier**. State connections targeting
-sources or automatic drains gate ordinary automatic firing at step 3 against the
-origin pool's start-of-step snapshot. Multiple activators into the same source or
-automatic drain are conjunctive: all must pass for the node to fire that step.
-State connections targeting endConditions are checked separately after recording
-against the origin pool's committed value and may terminate a quick run. State
-connections targeting passive drains are triggers. State connections targeting
-pools modify that pool's value from the origin pool's `deltaS`; state
-connections targeting resource connection ids modify that connection's evolving
-fixed rate for the next step.
+sources or automatic drains gate ordinary automatic firing against the origin
+pool's start-of-step snapshot or the origin register's step-2 value. Multiple
+activators into the same source or automatic drain are conjunctive: all must pass
+for the node to fire that step. State connections targeting endConditions are
+checked separately after recording against the origin pool's committed value or
+the origin register's fixed step value and may terminate a quick run. State
+connections targeting registers are input bindings. State connections targeting
+passive drains are triggers. State connections targeting pools modify that
+pool's value from the origin pool's `deltaS`; state connections targeting
+resource connection ids modify that connection's evolving fixed rate for the next
+step.
 
 The copy-pasteable condition label pattern is
 `^(==|!=|>=|<=|>|<|=)?(0|[1-9][0-9]*)$`. A bare number and `=N` both mean
@@ -630,6 +706,11 @@ The copy-pasteable modifier label pattern is
 Integer modifier labels are valid for node and label modifiers. Fractional
 modifier labels are valid only for node modifiers, with the anchored fractional
 application documented in `docs/DEVIATIONS.md`.
+
+The copy-pasteable register-input label pattern is `^[a-z]$`. A single
+lowercase letter does not match the condition, trigger, or modifier patterns
+above, so it is a distinct label form. Endpoint-sensitive validation requires
+this label form to appear only on pool-to-register state connections.
 
 ### Trigger (M1 subset)
 
@@ -659,10 +740,13 @@ M1 accepts the following topology family:
 - zero or more `drain` nodes;
 - zero or more `converter` nodes;
 - zero or more `endCondition` nodes;
+- zero or more passive `register` nodes;
 - every `resource` connection is source-to-pool, pool-to-drain, pool-to-pool,
   pool-to-converter, or converter-to-pool;
 - every `state` connection is pool-to-source activator, pool-to-automatic-drain
   activator, pool-to-passive-drain trigger, pool-to-endCondition,
+  pool-to-register input binding, register-to-source activator,
+  register-to-automatic-drain activator, register-to-endCondition activator,
   pool-to-pool node modifier, or pool-to-resource-connection label modifier;
 - every `source` has at least one outbound source-to-pool connection, no inbound
   resource connections, and zero or more inbound state activators;
@@ -675,6 +759,10 @@ M1 accepts the following topology family:
   exactly one outbound converter-to-pool connection;
 - every `endCondition` has exactly one inbound state activator and no other
   connections;
+- every `register` has one inbound pool-to-register state connection per
+  declared formula variable, each labelled by a distinct input letter, and at
+  least one outbound condition activator to a source, automatic drain, or
+  endCondition;
 - every `pool` may have any number of inbound source-to-pool or pool-to-pool
   or converter-to-pool connections unless it declares capacity;
 - every pool with `capacity` may have at most one inbound resource connection;

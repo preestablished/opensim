@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "src", "type": "source", "activationMode": "automatic" },
+    { "id": "p", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+    { "id": "reg", "type": "register", "mode": "passive", "formula": "a>=1", "showInChart": true },
+    { "id": "tap", "type": "source", "activationMode": "automatic" },
+    { "id": "out", "type": "pool", "resources": { "default": 0 } }
+  ],
+  "connections": [
+    { "id": "src_p", "kind": "resource", "originId": "src", "targetId": "p", "label": "1" },
+    { "id": "p_reg", "kind": "state", "originId": "p", "targetId": "reg", "label": "a" },
+    { "id": "reg_tap", "kind": "state", "originId": "reg", "targetId": "tap", "label": ">=1" },
+    { "id": "tap_out", "kind": "resource", "originId": "tap", "targetId": "out", "label": "1" }
+  ]
+}

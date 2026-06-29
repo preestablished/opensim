@@ -1,0 +1,32 @@
+{
+  "name": "passive register end condition",
+  "description": "A passive register reads two pool inputs from the start-of-step snapshot and drives an end condition with one-step control latency.",
+  "diagram": {
+    "version": 1,
+    "name": "passive register end condition",
+    "nodes": [
+      { "id": "sp", "type": "source", "activationMode": "automatic" },
+      { "id": "p", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+      { "id": "q", "type": "pool", "showInChart": true, "resources": { "default": 5 } },
+      { "id": "dq", "type": "drain", "activationMode": "automatic" },
+      { "id": "reg", "type": "register", "mode": "passive", "formula": "a>3 and b==0", "showInChart": true },
+      { "id": "done", "type": "endCondition" }
+    ],
+    "connections": [
+      { "id": "sp_p", "kind": "resource", "originId": "sp", "targetId": "p", "label": "1" },
+      { "id": "q_dq", "kind": "resource", "originId": "q", "targetId": "dq", "label": "1" },
+      { "id": "p_reg", "kind": "state", "originId": "p", "targetId": "reg", "label": "a" },
+      { "id": "q_reg", "kind": "state", "originId": "q", "targetId": "reg", "label": "b" },
+      { "id": "reg_done", "kind": "state", "originId": "reg", "targetId": "done", "label": ">=1" }
+    ]
+  },
+  "run": { "mode": "quick", "seed": 0, "steps": 6 },
+  "expect": {
+    "series": {
+      "p": [0, 1, 2, 3, 4, 5, 6],
+      "q": [5, 4, 3, 2, 1, 0, 0],
+      "reg": [0, 0, 0, 0, 0, 0, 1]
+    },
+    "endConditionId": "done"
+  }
+}
