@@ -363,6 +363,13 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
 /// with `params.seed`, then delegates each row to [`run`]. The returned
 /// [`BatchResult`] carries the ordered per-node matrix and population per-step
 /// statistics.
+///
+/// Modifiers are well-defined in batches because each iteration is still an
+/// ordinary quick run with fresh state. Node and label modifiers consume no PRNG
+/// draws; they only react to per-iteration resource deltas. A modifier-only or
+/// fixed-rate diagram therefore produces identical rows across iterations even
+/// though `run_multiple` still derives a distinct seed for each row. Diagrams
+/// containing `endCondition` nodes remain unsupported in M1 batches.
 pub fn run_multiple(diagram: &Diagram, params: MultiRunParams) -> Result<BatchResult, EngineError> {
     if params.iterations == 0 {
         return Err(EngineError::Validation(vec![
