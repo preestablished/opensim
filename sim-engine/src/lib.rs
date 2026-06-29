@@ -30,6 +30,7 @@ pub mod modifier;
 pub mod nodes;
 pub mod result;
 pub mod rng;
+pub mod trigger;
 pub mod validate;
 
 // Curated public surface (see the module-layout note above). Each bead that

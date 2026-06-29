@@ -64,6 +64,34 @@ fn load_fixture_diagram(fixture_json: &str) -> sim_engine::Diagram {
     load_value(fixture["diagram"].clone()).expect("fixture diagram loads")
 }
 
+fn assert_value_validation_contains(value: serde_json::Value, expected: &str) {
+    match load_value(value) {
+        Ok(_) => panic!("expected load_value to reject the diagram, but it succeeded"),
+        Err(EngineError::Validation(v)) => assert!(
+            v.iter().any(|m| m.contains(expected)),
+            "expected {expected:?}, got: {v:?}"
+        ),
+        Err(other) => panic!("expected a validation error, got: {other}"),
+    }
+}
+
+fn trigger_diagram_value(label: &str, drain_mode: &str) -> serde_json::Value {
+    serde_json::json!({
+        "version": 1,
+        "nodes": [
+            { "id": "r", "type": "pool", "label": "Reservoir", "showInChart": true, "resources": { "default": 5 } },
+            { "id": "m", "type": "pool", "label": "Meter", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "t", "type": "pool", "label": "Tank", "showInChart": true, "resources": { "default": 12 } },
+            { "id": "bleed", "type": "drain", "label": "Bleed", "activationMode": drain_mode }
+        ],
+        "connections": [
+            { "id": "pull_rm", "kind": "resource", "originId": "r", "targetId": "m", "label": "1" },
+            { "id": "empty_t", "kind": "resource", "originId": "t", "targetId": "bleed", "label": "2" },
+            { "id": "trig", "kind": "state", "originId": "m", "targetId": "bleed", "label": label }
+        ]
+    })
+}
+
 #[test]
 fn golden_tap_and_bucket_loads() {
     let diagram = load(GOLDEN).expect("canonical tap & bucket must load");
@@ -347,6 +375,97 @@ fn loads_source_and_drain_state_activators() {
             .count(),
         2
     );
+}
+
+#[test]
+fn loads_passive_drain_trigger_and_round_trips_activation_mode() {
+    let diagram = load_value(trigger_diagram_value("*", "passive")).expect("trigger diagram loads");
+    let drain = diagram
+        .nodes
+        .iter()
+        .find(|node| node.id() == "bleed")
+        .unwrap();
+    match drain {
+        sim_engine::model::Node::Drain(drain) => {
+            assert_eq!(
+                drain.activation_mode,
+                sim_engine::model::ActivationMode::Passive
+            );
+        }
+        other => panic!("expected drain, got: {other:?}"),
+    }
+
+    let round_tripped = serde_json::to_value(&diagram).unwrap();
+    assert_eq!(
+        round_tripped["nodes"][3]["activationMode"],
+        serde_json::json!("passive")
+    );
+}
+
+#[test]
+fn rejects_trigger_targeting_automatic_drain() {
+    assert_value_validation_contains(
+        trigger_diagram_value("*", "automatic"),
+        "must be a passive drain",
+    );
+}
+
+#[test]
+fn rejects_trigger_targeting_non_drain() {
+    let mut diagram = trigger_diagram_value("*", "passive");
+    diagram["connections"][2]["targetId"] = serde_json::json!("t");
+    assert_value_validation_contains(diagram, "must target a passive drain");
+}
+
+#[test]
+fn rejects_passive_drain_without_trigger() {
+    let mut diagram = trigger_diagram_value("*", "passive");
+    diagram["connections"].as_array_mut().unwrap().pop();
+    assert_value_validation_contains(diagram, "trigger state connections");
+}
+
+#[test]
+fn rejects_passive_drain_with_activator() {
+    let mut diagram = trigger_diagram_value("*", "passive");
+    diagram["connections"][2]["label"] = serde_json::json!(">=1");
+    assert_value_validation_contains(diagram, "automatic drain");
+}
+
+#[test]
+fn rejects_passive_drain_with_multiple_triggers() {
+    let mut diagram = trigger_diagram_value("*", "passive");
+    diagram["connections"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "trig2", "kind": "state", "originId": "m", "targetId": "bleed", "label": "!"
+        }));
+    assert_value_validation_contains(diagram, "trigger state connections");
+}
+
+#[test]
+fn rejects_passive_drain_without_single_inbound_resource() {
+    let mut diagram = trigger_diagram_value("*", "passive");
+    diagram["connections"][1]["targetId"] = serde_json::json!("t");
+    assert_value_validation_contains(diagram, "inbound pool-to-drain resource connections");
+}
+
+#[test]
+fn rejects_trigger_origin_without_single_fixed_pool_input() {
+    let mut missing = trigger_diagram_value("*", "passive");
+    missing["connections"][0]["targetId"] = serde_json::json!("t");
+    assert_value_validation_contains(missing, "trigger origin pool");
+
+    let mut all_label = trigger_diagram_value("*", "passive");
+    all_label["connections"][0]["label"] = serde_json::json!("all");
+    assert_value_validation_contains(all_label, "fixed integer resource label");
+}
+
+#[test]
+fn rejects_trigger_label_on_resource_connection() {
+    let mut diagram = trigger_diagram_value("*", "passive");
+    diagram["connections"][0]["label"] = serde_json::json!("*");
+    assert!(load_value(diagram).is_err());
 }
 
 #[test]

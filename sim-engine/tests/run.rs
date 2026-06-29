@@ -506,6 +506,85 @@ fn node_modifier_fractional_matches_sim_spec_golden() {
 }
 
 #[test]
+fn forward_trigger_fixture_matches_sim_spec_golden() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/trigger-fires-passive-drain.json");
+    let out = run_fixture(FIXTURE);
+    assert_eq!(out, fixture_expect(FIXTURE));
+    assert_eq!(
+        out["series"]["r"],
+        serde_json::json!([5, 4, 3, 2, 1, 0, 0, 0])
+    );
+    assert_eq!(
+        out["series"]["m"],
+        serde_json::json!([0, 1, 2, 3, 4, 5, 5, 5])
+    );
+    assert_eq!(
+        out["series"]["t"],
+        serde_json::json!([12, 10, 8, 6, 4, 2, 2, 2])
+    );
+}
+
+#[test]
+fn reverse_trigger_fixture_matches_sim_spec_golden() {
+    const FIXTURE: &str =
+        include_str!("../../sim-spec/fixtures/reverse-trigger-on-unsatisfied-pull.json");
+    let out = run_fixture(FIXTURE);
+    assert_eq!(out, fixture_expect(FIXTURE));
+    assert_eq!(
+        out["series"]["r"],
+        serde_json::json!([5, 4, 3, 2, 1, 0, 0, 0, 0])
+    );
+    assert_eq!(
+        out["series"]["m"],
+        serde_json::json!([0, 1, 2, 3, 4, 5, 5, 5, 5])
+    );
+    assert_eq!(
+        out["series"]["t"],
+        serde_json::json!([12, 12, 12, 12, 12, 12, 10, 8, 6])
+    );
+}
+
+#[test]
+fn passive_drain_never_fires_without_trigger_when_run_directly() {
+    use sim_engine::model::{
+        ActivationMode, Connection, ConnectionKind, Diagram, DrainNode, Node, PoolNode, Resources,
+    };
+
+    let diagram = Diagram {
+        version: 1,
+        id: None,
+        name: None,
+        default_die: None,
+        nodes: vec![
+            Node::Pool(PoolNode {
+                id: "pool".to_string(),
+                label: None,
+                show_in_chart: true,
+                resources: Resources { default: 5 },
+                capacity: None,
+                overflow_action: None,
+            }),
+            Node::Drain(DrainNode {
+                id: "drain".to_string(),
+                label: None,
+                activation_mode: ActivationMode::Passive,
+                show_in_chart: None,
+            }),
+        ],
+        connections: vec![Connection {
+            id: "empty".to_string(),
+            kind: ConnectionKind::Resource,
+            origin_id: "pool".to_string(),
+            target_id: "drain".to_string(),
+            label: "2".to_string(),
+        }],
+    };
+
+    let result = run(&diagram, params("quick", 0, 3)).unwrap();
+    assert_eq!(result.series()["pool"], vec![5, 5, 5, 5]);
+}
+
+#[test]
 fn engine_of_growth_label_modifier_matches_sim_spec_golden() {
     const FIXTURE: &str = include_str!("../../sim-spec/fixtures/engine-of-growth.json");
     assert_eq!(run_fixture(FIXTURE), fixture_expect(FIXTURE));

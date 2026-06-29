@@ -203,12 +203,14 @@ pub struct Resources {
     pub default: u64,
 }
 
-/// How a node is activated. M1 has exactly one mode.
+/// How a node is activated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ActivationMode {
     /// The node fires automatically each executed step.
     Automatic,
+    /// The drain fires only when a trigger state connection fires it.
+    Passive,
 }
 
 /// How a capacity-limited pool handles incoming units beyond free space.
@@ -279,6 +281,28 @@ impl Node {
     /// Whether this node is a `drain`.
     pub fn is_drain(&self) -> bool {
         matches!(self, Node::Drain(_))
+    }
+
+    /// Whether this node is an automatic drain.
+    pub fn is_automatic_drain(&self) -> bool {
+        matches!(
+            self,
+            Node::Drain(DrainNode {
+                activation_mode: ActivationMode::Automatic,
+                ..
+            })
+        )
+    }
+
+    /// Whether this node is a passive drain.
+    pub fn is_passive_drain(&self) -> bool {
+        matches!(
+            self,
+            Node::Drain(DrainNode {
+                activation_mode: ActivationMode::Passive,
+                ..
+            })
+        )
     }
 
     /// Whether this node is a `converter`.

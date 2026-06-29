@@ -44,6 +44,8 @@ pub enum EngineError {
     Condition(sim_expression::LabelError),
     /// A state modifier `label` could not be resolved.
     Modifier(sim_expression::LabelError),
+    /// A trigger state connection `label` could not be resolved.
+    Trigger(sim_expression::LabelError),
     /// A parsed modifier could not be applied to an origin delta.
     ModifierApplication(String),
 }
@@ -67,6 +69,7 @@ impl fmt::Display for EngineError {
             EngineError::Flow(e) => write!(f, "flow-rate resolution failed: {e}"),
             EngineError::Condition(e) => write!(f, "condition resolution failed: {e}"),
             EngineError::Modifier(e) => write!(f, "modifier resolution failed: {e}"),
+            EngineError::Trigger(e) => write!(f, "trigger resolution failed: {e}"),
             EngineError::ModifierApplication(msg) => {
                 write!(f, "modifier application failed: {msg}")
             }
@@ -78,7 +81,10 @@ impl Error for EngineError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             // Chain to the underlying label error so callers can walk the cause.
-            EngineError::Flow(e) | EngineError::Condition(e) | EngineError::Modifier(e) => Some(e),
+            EngineError::Flow(e)
+            | EngineError::Condition(e)
+            | EngineError::Modifier(e)
+            | EngineError::Trigger(e) => Some(e),
             _ => None,
         }
     }

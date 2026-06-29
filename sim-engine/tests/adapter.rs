@@ -174,6 +174,19 @@ fn node_modifier_integer_fixture_round_trips() {
 }
 
 #[test]
+fn forward_trigger_fixture_round_trips() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/trigger-fires-passive-drain.json");
+    assert_fixture_round_trips_through_adapter(FIXTURE);
+}
+
+#[test]
+fn reverse_trigger_fixture_round_trips() {
+    const FIXTURE: &str =
+        include_str!("../../sim-spec/fixtures/reverse-trigger-on-unsatisfied-pull.json");
+    assert_fixture_round_trips_through_adapter(FIXTURE);
+}
+
+#[test]
 fn non_golden_valid_run_round_trips() {
     // A different steps count (not just the golden 5) -> N+1 entries.
     let input = GOLDEN_INPUT.replace(r#""steps": 5"#, r#""steps": 3"#);

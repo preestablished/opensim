@@ -45,7 +45,8 @@ use crate::modifier::{apply_modifier, resolve_modifier};
 use crate::nodes::NodeState;
 use crate::result::{BatchResult, RunRecorder, RunResult};
 use crate::rng::SeededRng;
-use sim_expression::{FlowRate, Modifier, Rng};
+use crate::trigger::resolve_trigger;
+use sim_expression::{FlowRate, Modifier, Rng, TriggerKind};
 
 /// Parameters for one run, matching the frozen adapter-input `run` block
 /// (`sim-spec/docs/contract-m1.md` §4).
@@ -130,6 +131,22 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             .then_with(|| left_conn.id.as_bytes().cmp(right_conn.id.as_bytes()))
     });
     let (modifier_bindings, mut evolving_label_rates) = build_modifier_bindings(diagram)?;
+    let trigger_bindings = build_trigger_bindings(diagram)?;
+    let trigger_origin_inputs: BTreeMap<String, String> = trigger_bindings
+        .iter()
+        .map(|binding| {
+            (
+                binding.origin_input_connection_id.clone(),
+                binding.origin_pool_id.clone(),
+            )
+        })
+        .collect();
+    let passive_drain_ids: BTreeSet<String> = diagram
+        .nodes
+        .iter()
+        .filter(|node| node.is_passive_drain())
+        .map(|node| node.id().to_string())
+        .collect();
     let converter_outputs: BTreeMap<String, String> = diagram
         .connections
         .iter()
@@ -190,6 +207,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             .collect();
         let env = SnapshotEnv::new(&snapshot, diagram.default_die);
         let inhibited = inhibited_nodes(&activators, &snapshot)?;
+        let mut trigger_origin_satisfied = BTreeMap::<String, bool>::new();
 
         // Eligibility + stage. Source origins push into pools; pool origins are
         // pull requests from drains or target pools. Availability and free
@@ -222,6 +240,9 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                     };
                     match node_states.get(conn.target_id.as_str()) {
                         Some(NodeState::Drain(_)) => {
+                            if passive_drain_ids.contains(conn.target_id.as_str()) {
+                                continue;
+                            }
                             if let Some(NodeState::Pool(origin)) =
                                 node_states.get_mut(conn.origin_id.as_str())
                             {
@@ -255,6 +276,18 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                                 &snapshot,
                                 conn.target_id.as_str(),
                             ));
+                            if let Some(origin_pool_id) =
+                                trigger_origin_inputs.get(conn.id.as_str())
+                            {
+                                let satisfied = match rate {
+                                    FlowRate::Fixed(rate) => {
+                                        accepted == u64::try_from(rate).unwrap_or(0)
+                                    }
+                                    FlowRate::All => accepted == available,
+                                    _ => false,
+                                };
+                                trigger_origin_satisfied.insert(origin_pool_id.clone(), satisfied);
+                            }
                             let origin_loss = match target_state.overflow_action() {
                                 Some(OverflowAction::Drain) => requested,
                                 Some(OverflowAction::Block) | None => accepted,
@@ -313,6 +346,43 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
             let accepted = requested.min(free_space(&node_states, &snapshot, target_id));
             if let Some(NodeState::Pool(target)) = node_states.get_mut(target_id.as_str()) {
                 target.stage_inbound(accepted);
+            }
+        }
+
+        let mut fired_passive_drains = BTreeSet::<String>::new();
+        for binding in &trigger_bindings {
+            let satisfied = trigger_origin_satisfied
+                .get(binding.origin_pool_id.as_str())
+                .copied()
+                .unwrap_or(false);
+            let should_fire = if binding.reverse {
+                !satisfied
+            } else {
+                satisfied
+            };
+            if !should_fire || !fired_passive_drains.insert(binding.target_drain_id.clone()) {
+                continue;
+            }
+
+            let drain_connection = diagram
+                .connections
+                .iter()
+                .find(|conn| conn.id == binding.drain_input_connection_id)
+                .expect("validated trigger binding references drain input resource connection");
+            let available = snapshot
+                .get(binding.drain_origin_pool_id.as_str())
+                .copied()
+                .unwrap_or(0);
+            let rate = resource_flow_rate(drain_connection, &evolving_label_rates, &env, &mut rng)?;
+            let requested = match rate {
+                FlowRate::Fixed(rate) => u64::try_from(rate).unwrap_or(0).min(available),
+                FlowRate::All => available,
+                _ => 0,
+            };
+            if let Some(NodeState::Pool(origin)) =
+                node_states.get_mut(binding.drain_origin_pool_id.as_str())
+            {
+                origin.stage_outbound(requested);
             }
         }
 
@@ -421,6 +491,17 @@ struct ActivatorBinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct TriggerBinding {
+    state_connection_id: String,
+    origin_pool_id: String,
+    origin_input_connection_id: String,
+    target_drain_id: String,
+    drain_origin_pool_id: String,
+    drain_input_connection_id: String,
+    reverse: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ModifierTargetKind {
     Node,
     Label,
@@ -491,6 +572,89 @@ fn build_modifier_bindings(
             .cmp(right.state_connection_id.as_bytes())
     });
     Ok((bindings, label_rates))
+}
+
+fn build_trigger_bindings(diagram: &Diagram) -> Result<Vec<TriggerBinding>, EngineError> {
+    let mut bindings = Vec::new();
+    for conn in diagram
+        .connections
+        .iter()
+        .filter(|conn| conn.kind == ConnectionKind::State)
+    {
+        let trigger = match resolve_trigger(conn.label.as_str()) {
+            Ok(trigger) => trigger,
+            Err(EngineError::Trigger(_)) => continue,
+            Err(_) => unreachable!("resolve_trigger only returns Trigger errors"),
+        };
+        let Some(target_drain) = diagram
+            .nodes
+            .iter()
+            .find(|node| node.id() == conn.target_id && node.is_passive_drain())
+        else {
+            continue;
+        };
+        let origin_input = diagram
+            .connections
+            .iter()
+            .find(|candidate| {
+                candidate.kind == ConnectionKind::Resource
+                    && candidate.target_id == conn.origin_id
+                    && endpoint_pair_is_pool_to_pool(diagram, candidate)
+            })
+            .expect("validated trigger origin has one inbound pool-to-pool resource connection");
+        let drain_input = diagram
+            .connections
+            .iter()
+            .find(|candidate| {
+                candidate.kind == ConnectionKind::Resource
+                    && candidate.target_id == target_drain.id()
+                    && endpoint_pair_is_pool_to_drain(diagram, candidate)
+            })
+            .expect("validated passive drain has one inbound pool-to-drain resource connection");
+        bindings.push(TriggerBinding {
+            state_connection_id: conn.id.clone(),
+            origin_pool_id: conn.origin_id.clone(),
+            origin_input_connection_id: origin_input.id.clone(),
+            target_drain_id: conn.target_id.clone(),
+            drain_origin_pool_id: drain_input.origin_id.clone(),
+            drain_input_connection_id: drain_input.id.clone(),
+            reverse: trigger == TriggerKind::Reverse,
+        });
+    }
+
+    bindings.sort_by(|left, right| {
+        left.state_connection_id
+            .as_bytes()
+            .cmp(right.state_connection_id.as_bytes())
+    });
+    Ok(bindings)
+}
+
+fn endpoint_pair_is_pool_to_pool(diagram: &Diagram, connection: &crate::model::Connection) -> bool {
+    let origin = diagram
+        .nodes
+        .iter()
+        .find(|node| node.id() == connection.origin_id);
+    let target = diagram
+        .nodes
+        .iter()
+        .find(|node| node.id() == connection.target_id);
+    matches!((origin, target), (Some(origin), Some(target)) if origin.is_pool() && target.is_pool())
+}
+
+fn endpoint_pair_is_pool_to_drain(
+    diagram: &Diagram,
+    connection: &crate::model::Connection,
+) -> bool {
+    let origin = diagram
+        .nodes
+        .iter()
+        .find(|node| node.id() == connection.origin_id);
+    let target = diagram
+        .nodes
+        .iter()
+        .find(|node| node.id() == connection.target_id);
+    matches!((origin, target), (Some(origin), Some(target)) if origin.is_pool() && target.is_drain())
 }
 
 fn parse_canonical_fixed_rate(label: &str) -> Result<i64, EngineError> {
@@ -614,6 +778,9 @@ fn activators_by_target(
     let mut activators = BTreeMap::<String, Vec<ActivatorBinding>>::new();
     for conn in &diagram.connections {
         if conn.kind != ConnectionKind::State {
+            continue;
+        }
+        if resolve_trigger(conn.label.as_str()).is_ok() {
             continue;
         }
         if !matches!(

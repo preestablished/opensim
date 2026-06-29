@@ -83,6 +83,9 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
     let mut capacity_pool_inbound = BTreeMap::<&str, usize>::new();
     let mut converter_inbound = BTreeMap::<&str, usize>::new();
     let mut converter_outbound = BTreeMap::<&str, usize>::new();
+    let mut passive_drain_inbound = BTreeMap::<String, usize>::new();
+    let mut trigger_targets = BTreeMap::<String, usize>::new();
+    let mut activator_targets = BTreeMap::<String, usize>::new();
     let mut end_condition_inbound = BTreeMap::<String, usize>::new();
     let mut end_condition_other = BTreeMap::<&str, usize>::new();
     let mut modifier_seen = false;
@@ -113,7 +116,14 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                     .entry(end_condition.id.as_str())
                     .or_default();
             }
-            crate::model::Node::Source(_) | crate::model::Node::Drain(_) => {}
+            crate::model::Node::Drain(drain) => {
+                if drain.activation_mode == crate::model::ActivationMode::Passive {
+                    passive_drain_inbound.entry(drain.id.clone()).or_default();
+                    trigger_targets.entry(drain.id.clone()).or_default();
+                    activator_targets.entry(drain.id.clone()).or_default();
+                }
+            }
+            crate::model::Node::Source(_) => {}
         }
     }
 
@@ -136,8 +146,42 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                 Ok(StateConnectionClassification::ConditionActivator {
                     target_node_id, ..
                 }) => {
+                    *activator_targets.entry(target_node_id.clone()).or_default() += 1;
                     if target.is_some_and(|node| node.is_end_condition()) {
                         *end_condition_inbound.entry(target_node_id).or_default() += 1;
+                    }
+                }
+                Ok(StateConnectionClassification::Trigger {
+                    origin_pool_id,
+                    target_drain_id,
+                    ..
+                }) => {
+                    *trigger_targets.entry(target_drain_id.clone()).or_default() += 1;
+                    if !target.is_some_and(|node| node.is_passive_drain()) {
+                        violations.push(format!(
+                            "connection {}: trigger target '{}' must be a passive drain",
+                            c.id, c.target_id
+                        ));
+                    }
+                    let inbound_origin_pulls: Vec<_> = diagram
+                        .connections
+                        .iter()
+                        .filter(|candidate| {
+                            candidate.kind == ConnectionKind::Resource
+                                && candidate.target_id == origin_pool_id
+                                && endpoint_pair_is_pool_to_pool(diagram, candidate)
+                        })
+                        .collect();
+                    if inbound_origin_pulls.len() != 1 {
+                        violations.push(format!(
+                            "connection {}: trigger origin pool '{}' must have exactly one inbound pool-to-pool pull resource connection",
+                            c.id, origin_pool_id
+                        ));
+                    } else if !fixed_integer_flow_label(&inbound_origin_pulls[0].label) {
+                        violations.push(format!(
+                            "connection {}: trigger origin input '{}' must have a fixed integer resource label",
+                            c.id, inbound_origin_pulls[0].id
+                        ));
                     }
                 }
                 Ok(StateConnectionClassification::NodeModifier { target_pool_id, .. }) => {
@@ -177,6 +221,13 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                 Err(message) => violations.push(message),
             }
             continue;
+        }
+
+        if c.kind == ConnectionKind::Resource && crate::trigger::resolve_trigger(&c.label).is_ok() {
+            violations.push(format!(
+                "connection {}: trigger label {:?} is valid only on state connections",
+                c.id, c.label
+            ));
         }
 
         if c.kind == ConnectionKind::Resource
@@ -237,6 +288,11 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                 if c.kind == ConnectionKind::Resource && origin.is_pool() && target.is_drain() =>
             {
                 *outbound_pulls.entry(c.origin_id.as_str()).or_default() += 1;
+                if target.is_passive_drain() {
+                    *passive_drain_inbound
+                        .entry(c.target_id.clone())
+                        .or_default() += 1;
+                }
             }
             (Some(origin), Some(target))
                 if c.kind == ConnectionKind::Resource
@@ -337,6 +393,33 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
         }
     }
 
+    for (drain_id, count) in passive_drain_inbound {
+        if count != 1 {
+            violations.push(format!(
+                "passive drain '{drain_id}' has {count} inbound pool-to-drain resource connections; exactly one is required"
+            ));
+        }
+    }
+
+    for node in &diagram.nodes {
+        if node.is_passive_drain() {
+            let trigger_count = trigger_targets.get(node.id()).copied().unwrap_or(0);
+            if trigger_count != 1 {
+                violations.push(format!(
+                    "passive drain '{}' has {trigger_count} trigger state connections; exactly one is required",
+                    node.id()
+                ));
+            }
+            let activator_count = activator_targets.get(node.id()).copied().unwrap_or(0);
+            if activator_count > 0 {
+                violations.push(format!(
+                    "passive drain '{}' has {activator_count} activator state connections; passive drains are trigger-only",
+                    node.id()
+                ));
+            }
+        }
+    }
+
     for (end_condition_id, count) in end_condition_inbound {
         if count != 1 {
             violations.push(format!(
@@ -387,6 +470,18 @@ fn fixed_integer_flow_label(label: &str) -> bool {
     label == "0" || nonzero_decimal_without_leading_zero(label)
 }
 
+fn endpoint_pair_is_pool_to_pool(diagram: &Diagram, connection: &crate::model::Connection) -> bool {
+    let origin = diagram
+        .nodes
+        .iter()
+        .find(|node| node.id() == connection.origin_id);
+    let target = diagram
+        .nodes
+        .iter()
+        .find(|node| node.id() == connection.target_id);
+    matches!((origin, target), (Some(origin), Some(target)) if origin.is_pool() && target.is_pool())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)] // Kept visible to tests and endpoint-validation helpers.
 pub(crate) enum StateConnectionClassification {
@@ -401,6 +496,11 @@ pub(crate) enum StateConnectionClassification {
     LabelModifier {
         origin_pool_id: String,
         target_connection_id: String,
+    },
+    Trigger {
+        origin_pool_id: String,
+        target_drain_id: String,
+        reverse: bool,
     },
 }
 
@@ -449,6 +549,24 @@ pub(crate) fn classify_state_connection(
     }
 
     if let Some(target_node) = target_node {
+        match crate::trigger::resolve_trigger(&connection.label) {
+            Ok(kind) => {
+                if !target_node.is_drain() {
+                    return Err(format!(
+                        "connection {}: trigger label {:?} must target a passive drain",
+                        connection.id, connection.label
+                    ));
+                }
+                return Ok(StateConnectionClassification::Trigger {
+                    origin_pool_id: connection.origin_id.clone(),
+                    target_drain_id: connection.target_id.clone(),
+                    reverse: kind == sim_expression::TriggerKind::Reverse,
+                });
+            }
+            Err(EngineError::Trigger(_)) => {}
+            Err(_) => unreachable!("resolve_trigger only returns Trigger errors"),
+        }
+
         if target_node.is_source() || target_node.is_drain() || target_node.is_end_condition() {
             crate::condition::resolve_condition(&connection.label, 0).map_err(|err| {
                 format!(
@@ -456,6 +574,12 @@ pub(crate) fn classify_state_connection(
                     connection.id, connection.label
                 )
             })?;
+            if target_node.is_drain() && !target_node.is_automatic_drain() {
+                return Err(format!(
+                    "connection {}: activator target '{}' must be an automatic drain",
+                    connection.id, connection.target_id
+                ));
+            }
             return Ok(StateConnectionClassification::ConditionActivator {
                 origin_pool_id: connection.origin_id.clone(),
                 target_node_id: connection.target_id.clone(),
