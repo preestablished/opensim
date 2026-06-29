@@ -850,6 +850,44 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_matrix_accepts_node_and_integer_label_modifiers() {
+        let d = endpoint_diagram(vec![
+            endpoint_conn("grow", "src", "pool", "2"),
+            state_conn("node_mod", "pool", "other_pool", "-1/2"),
+            state_conn("label_mod", "pool", "grow", "+3"),
+        ]);
+
+        assert!(check_endpoints(&d).is_ok());
+    }
+
+    #[test]
+    fn label_modifier_target_labels_are_checked_syntactically() {
+        let d = endpoint_diagram_with_default_die(vec![
+            endpoint_conn("dice", "src", "pool", "D"),
+            endpoint_conn("empty", "pool", "drain", "all"),
+            state_conn("mod_dice", "pool", "dice", "+1"),
+            state_conn("mod_all", "other_pool", "empty", "+1"),
+        ]);
+
+        match check_endpoints(&d) {
+            Err(EngineError::Validation(v)) => {
+                assert_eq!(
+                    v.iter()
+                        .filter(|m| m.contains("fixed integer resource label"))
+                        .count(),
+                    2,
+                    "D and all labels are rejected syntactically: {v:?}"
+                );
+                assert!(
+                    !v.iter().any(|m| m.contains("requires diagram.defaultDie")),
+                    "defaultDie was present, so bare-dice default validation should not fire: {v:?}"
+                );
+            }
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
     fn state_classifier_uses_target_context_for_label_grammar() {
         let condition_on_pool =
             endpoint_diagram(vec![state_conn("bad", "pool", "other_pool", ">=1")]);
