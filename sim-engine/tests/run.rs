@@ -711,7 +711,7 @@ fn multiple_modifiers_sum_deterministically_at_public_run_surface() {
 
 #[test]
 fn node_modifier_public_run_bypasses_target_capacity() {
-    let diagram = load(
+    let positive = load(
         r#"{
           "version": 1,
           "nodes": [
@@ -727,8 +727,27 @@ fn node_modifier_public_run_bypasses_target_capacity() {
     )
     .unwrap();
 
-    let result = run(&diagram, params("quick", 0, 1)).unwrap();
+    let result = run(&positive, params("quick", 0, 1)).unwrap();
     assert_eq!(result.series()["target"], vec![0, 3]);
+
+    let negative = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "origin", "type": "pool", "resources": { "default": 0 } },
+            { "id": "target", "type": "pool", "showInChart": true, "resources": { "default": 1 }, "capacity": 1 }
+          ],
+          "connections": [
+            { "id": "feed_origin", "kind": "resource", "originId": "src", "targetId": "origin", "label": "1" },
+            { "id": "mod_target", "kind": "state", "originId": "origin", "targetId": "target", "label": "-3" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let result = run(&negative, params("quick", 0, 1)).unwrap();
+    assert_eq!(result.series()["target"], vec![1, 0]);
 }
 
 #[test]
