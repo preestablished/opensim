@@ -804,6 +804,52 @@ mod tests {
     }
 
     #[test]
+    fn modifier_bindings_reject_handbuilt_noncanonical_fixed_labels() {
+        let mut leading_zero = load(
+            r#"{
+              "version": 1,
+              "nodes": [
+                { "id": "src", "type": "source", "activationMode": "automatic" },
+                { "id": "pool", "type": "pool", "resources": { "default": 0 } }
+              ],
+              "connections": []
+            }"#,
+        )
+        .unwrap();
+        leading_zero.connections.push(crate::model::Connection {
+            id: "target".to_string(),
+            kind: ConnectionKind::Resource,
+            origin_id: "src".to_string(),
+            target_id: "pool".to_string(),
+            label: "01".to_string(),
+        });
+        leading_zero.connections.push(crate::model::Connection {
+            id: "mod_target".to_string(),
+            kind: ConnectionKind::State,
+            origin_id: "pool".to_string(),
+            target_id: "target".to_string(),
+            label: "+1".to_string(),
+        });
+        match build_modifier_bindings(&leading_zero) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter().any(|m| m.contains("cannot initialize")),
+                "got: {v:?}"
+            ),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+
+        let mut negative = leading_zero.clone();
+        negative.connections[0].label = "-1".to_string();
+        match build_modifier_bindings(&negative) {
+            Err(EngineError::Validation(v)) => assert!(
+                v.iter().any(|m| m.contains("cannot initialize")),
+                "got: {v:?}"
+            ),
+            other => panic!("expected Validation, got: {other:?}"),
+        }
+    }
+
+    #[test]
     fn pool_to_pool_transfer_stalls_when_origin_is_empty() {
         let diagram = load(
             r#"{
