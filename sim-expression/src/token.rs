@@ -56,6 +56,11 @@ pub(crate) enum Token {
     Dice { count: u32, sides: Option<u32> },
     /// The exact lowercase `all` flow-rate keyword.
     All,
+    /// A signed state-connection modifier.
+    ///
+    /// The numerator carries the sign. The denominator is always positive.
+    #[allow(dead_code)]
+    Modifier { numerator: i64, denominator: i64 },
 }
 
 /// Tokenize a flow-rate label string into its [`Token`] sequence.
@@ -228,6 +233,54 @@ pub(crate) fn tokenize_condition(input: &str) -> Result<Vec<Token>, LabelError> 
     Ok(tokens)
 }
 
+/// Tokenize a state-connection modifier label into its [`Token`] sequence.
+///
+/// The modifier tokenizer recognizes exactly one signed modifier after trimming
+/// surrounding Unicode whitespace: `+`, `-`, `+N`, `-N`, `+N/D`, or `-N/D`.
+/// Numerator magnitudes must be `0` or have no leading zeros; denominators must
+/// be positive, have no leading zeros, and fit in `i64`.
+#[allow(dead_code)]
+pub(crate) fn tokenize_modifier(input: &str) -> Result<Vec<Token>, LabelError> {
+    let label = input.trim();
+    let mut chars = label.chars();
+    let Some(sign) = chars.next() else {
+        return Err(LabelError::Parse("expected signed modifier".to_string()));
+    };
+    if sign != '+' && sign != '-' {
+        return Err(LabelError::Parse("expected signed modifier".to_string()));
+    }
+
+    let rest = chars.as_str();
+    if rest.is_empty() {
+        let numerator = if sign == '-' { -1 } else { 1 };
+        return Ok(vec![Token::Modifier {
+            numerator,
+            denominator: 1,
+        }]);
+    }
+
+    let (numerator_text, denominator_text) = match rest.split_once('/') {
+        Some((numerator, denominator)) => (numerator, Some(denominator)),
+        None => (rest, None),
+    };
+    if denominator_text.is_some_and(|denominator| denominator.contains('/')) {
+        return Err(LabelError::Parse(
+            "expected at most one modifier denominator".to_string(),
+        ));
+    }
+
+    let numerator = parse_modifier_numerator(sign, numerator_text)?;
+    let denominator = match denominator_text {
+        Some(denominator) => parse_modifier_denominator(denominator)?,
+        None => 1,
+    };
+
+    Ok(vec![Token::Modifier {
+        numerator,
+        denominator,
+    }])
+}
+
 fn consume_optional_u32(
     chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
     input: &str,
@@ -260,6 +313,81 @@ fn parse_u32_magnitude(lexeme: &str, context: &str) -> Result<u32, LabelError> {
             "{context} '{lexeme}' does not fit in the supported range"
         ))
     })
+}
+
+#[allow(dead_code)]
+fn parse_modifier_numerator(sign: char, lexeme: &str) -> Result<i64, LabelError> {
+    validate_modifier_magnitude(lexeme, true)?;
+
+    let value = lexeme.parse::<u128>().map_err(|_| {
+        LabelError::OutOfRange(format!(
+            "modifier numerator '{lexeme}' does not fit in the supported range"
+        ))
+    })?;
+
+    if sign == '-' {
+        let max = (i64::MAX as u128) + 1;
+        if value > max {
+            return Err(LabelError::OutOfRange(format!(
+                "modifier numerator '-{lexeme}' does not fit in the supported range"
+            )));
+        }
+        if value == max {
+            Ok(i64::MIN)
+        } else {
+            Ok(-(value as i64))
+        }
+    } else {
+        if value > i64::MAX as u128 {
+            return Err(LabelError::OutOfRange(format!(
+                "modifier numerator '+{lexeme}' does not fit in the supported range"
+            )));
+        }
+        Ok(value as i64)
+    }
+}
+
+#[allow(dead_code)]
+fn parse_modifier_denominator(lexeme: &str) -> Result<i64, LabelError> {
+    validate_modifier_magnitude(lexeme, false)?;
+    let value = lexeme.parse::<u128>().map_err(|_| {
+        LabelError::OutOfRange(format!(
+            "modifier denominator '{lexeme}' does not fit in the supported range"
+        ))
+    })?;
+    if value > i64::MAX as u128 {
+        return Err(LabelError::OutOfRange(format!(
+            "modifier denominator '{lexeme}' does not fit in the supported range"
+        )));
+    }
+    Ok(value as i64)
+}
+
+#[allow(dead_code)]
+fn validate_modifier_magnitude(lexeme: &str, allow_zero: bool) -> Result<(), LabelError> {
+    if lexeme.is_empty() || !lexeme.chars().all(|c| c.is_ascii_digit()) {
+        return Err(LabelError::Parse(
+            "expected modifier magnitude digits".to_string(),
+        ));
+    }
+
+    if lexeme == "0" {
+        return if allow_zero {
+            Ok(())
+        } else {
+            Err(LabelError::Parse(
+                "modifier denominator must be positive".to_string(),
+            ))
+        };
+    }
+
+    if lexeme.starts_with('0') {
+        return Err(LabelError::Parse(
+            "modifier magnitude must not have leading zeros".to_string(),
+        ));
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -497,5 +625,148 @@ mod tests {
             tokenize_condition("9223372036854775808"),
             Err(LabelError::OutOfRange(_))
         ));
+    }
+
+    #[test]
+    fn tokenizes_sign_only_modifiers() {
+        assert_eq!(
+            tokenize_modifier("+"),
+            Ok(vec![Token::Modifier {
+                numerator: 1,
+                denominator: 1
+            }])
+        );
+        assert_eq!(
+            tokenize_modifier("-"),
+            Ok(vec![Token::Modifier {
+                numerator: -1,
+                denominator: 1
+            }])
+        );
+    }
+
+    #[test]
+    fn tokenizes_integer_and_fractional_modifiers() {
+        assert_eq!(
+            tokenize_modifier("+0"),
+            Ok(vec![Token::Modifier {
+                numerator: 0,
+                denominator: 1
+            }])
+        );
+        assert_eq!(
+            tokenize_modifier("-0"),
+            Ok(vec![Token::Modifier {
+                numerator: 0,
+                denominator: 1
+            }])
+        );
+        assert_eq!(
+            tokenize_modifier("+12"),
+            Ok(vec![Token::Modifier {
+                numerator: 12,
+                denominator: 1
+            }])
+        );
+        assert_eq!(
+            tokenize_modifier("-12"),
+            Ok(vec![Token::Modifier {
+                numerator: -12,
+                denominator: 1
+            }])
+        );
+        assert_eq!(
+            tokenize_modifier("+1/3"),
+            Ok(vec![Token::Modifier {
+                numerator: 1,
+                denominator: 3
+            }])
+        );
+        assert_eq!(
+            tokenize_modifier("-2/4"),
+            Ok(vec![Token::Modifier {
+                numerator: -2,
+                denominator: 4
+            }])
+        );
+    }
+
+    #[test]
+    fn modifier_numeric_boundaries_are_value_checked() {
+        assert_eq!(
+            tokenize_modifier("+9223372036854775807"),
+            Ok(vec![Token::Modifier {
+                numerator: i64::MAX,
+                denominator: 1
+            }])
+        );
+        assert_eq!(
+            tokenize_modifier("-9223372036854775808"),
+            Ok(vec![Token::Modifier {
+                numerator: i64::MIN,
+                denominator: 1
+            }])
+        );
+        assert_eq!(
+            tokenize_modifier("+1/9223372036854775807"),
+            Ok(vec![Token::Modifier {
+                numerator: 1,
+                denominator: i64::MAX
+            }])
+        );
+    }
+
+    #[test]
+    fn modifier_tokenizer_trims_only_surrounding_whitespace() {
+        assert_eq!(
+            tokenize_modifier(" \t+1/3\n "),
+            Ok(vec![Token::Modifier {
+                numerator: 1,
+                denominator: 3
+            }])
+        );
+        assert_eq!(
+            tokenize_modifier("\u{00A0}-2\u{00A0}"),
+            Ok(vec![Token::Modifier {
+                numerator: -2,
+                denominator: 1
+            }])
+        );
+
+        for bad in ["+ 1", "+1 /3", "+1/ 3"] {
+            assert!(
+                matches!(tokenize_modifier(bad), Err(LabelError::Parse(_))),
+                "expected Parse error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn modifier_tokenizer_rejects_malformed_forms_with_parse_error() {
+        for bad in [
+            "", " ", "1", "1/3", "++1", "+1x", "+x%", "+xi", "-0.3", ">=3", "D6", "all", "+007",
+            "+1/03", "+/3", "+1/", "+1/0", "-1/0", "+1/2/3", "+20%", "+1|3",
+        ] {
+            assert!(
+                matches!(tokenize_modifier(bad), Err(LabelError::Parse(_))),
+                "expected Parse error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn modifier_tokenizer_rejects_overflow_with_out_of_range() {
+        for bad in [
+            "+9223372036854775808",
+            "-9223372036854775809",
+            "+1/9223372036854775808",
+            "+99999999999999999999999999",
+            "+1/99999999999999999999999999",
+        ] {
+            assert!(
+                matches!(tokenize_modifier(bad), Err(LabelError::OutOfRange(_))),
+                "expected OutOfRange error for {bad:?}"
+            );
+        }
     }
 }
