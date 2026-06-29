@@ -12,14 +12,15 @@
 //! seeded PRNG), so dice-bearing labels are reproducible from their seed.
 //!
 //! - **Step 0** is the initial state: nothing fires; each `showInChart` node's
-//!   baseline value is recorded (a pool's initial `resources["default"]`).
+//!   baseline value is recorded (a pool's initial `resources["default"]`, or a
+//!   register's formula evaluated against that initial pool snapshot).
 //! - **Each executed step `t` in `1..=steps`** runs the synchronous cycle:
-//!   *snapshot* the current node values (reads come from this snapshot), resolve
-//!   eligibility (automatic sources, drains, and converters fire), *stage* each
-//!   source's accepted units onto its target pool and each pull out of its
-//!   origin pool (writes are staged, never observed mid-step), resolve converter
-//!   production, *commit* the staged deltas, apply post-commit state modifiers,
-//!   then *record* each `showInChart` node's value.
+//!   *snapshot* the current pool values, evaluate passive registers from that
+//!   snapshot, resolve eligibility (automatic sources, drains, and converters
+//!   fire), *stage* each source's accepted units onto its target pool and each
+//!   pull out of its origin pool (writes are staged, never observed mid-step),
+//!   resolve converter production, *commit* the staged deltas, apply post-commit
+//!   state modifiers, then *record* each `showInChart` node's value.
 //!
 //! State modifiers use each origin pool's resource-commit deltaS for the just
 //! finished step. Node modifiers apply directly after resource commit and before
@@ -40,6 +41,7 @@ use crate::condition::resolve_condition;
 use crate::env::SnapshotEnv;
 use crate::error::EngineError;
 use crate::flow::resolve_flow_rate;
+use crate::formula::resolve_formula;
 use crate::model::{ConnectionKind, Diagram, OverflowAction};
 use crate::modifier::{apply_modifier, resolve_modifier};
 use crate::nodes::NodeState;
@@ -103,7 +105,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
         .collect();
     let mut rng = SeededRng::new(params.seed);
 
-    // The recorded set is exactly the showInChart nodes (M1: the pool),
+    // The recorded set is exactly the showInChart nodes (M1: pools/registers),
     // deduplicated: a malformed diagram with duplicate node ids must not record a
     // charted id more than once per step, which would violate the N+1
     // series-length contract. load() now rejects duplicate ids
@@ -132,6 +134,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
     });
     let (modifier_bindings, mut evolving_label_rates) = build_modifier_bindings(diagram)?;
     let trigger_bindings = build_trigger_bindings(diagram)?;
+    let register_bindings = build_register_bindings(diagram);
     let trigger_origin_inputs: BTreeMap<String, String> = trigger_bindings
         .iter()
         .map(|binding| {
@@ -173,7 +176,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                 .expect("validated endCondition has one inbound state connection");
             EndConditionBinding {
                 end_condition_id: node.id().to_string(),
-                origin_pool_id: conn.origin_id.clone(),
+                origin_node_id: conn.origin_id.clone(),
                 label: conn.label.clone(),
             }
         })
@@ -186,6 +189,13 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
     let mut end_condition_id = None;
 
     // Step 0: baseline, no firing.
+    let initial_snapshot = pool_snapshot(&node_states);
+    evaluate_registers(
+        &register_bindings,
+        &initial_snapshot,
+        &mut node_states,
+        diagram.default_die,
+    )?;
     for id in &charted_ids {
         recorder.record(id, charted_value(&node_states, id));
     }
@@ -195,16 +205,14 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
         // Snapshot start-of-step values for the evaluation environment. Reads
         // (flow-rate evaluation) come from this snapshot; staged writes below do
         // not perturb it, so all evaluations within the step see one view.
-        let snapshot: BTreeMap<String, u64> = node_states
-            .iter()
-            .filter_map(|(id, st)| match st {
-                NodeState::Pool(p) => Some((id.clone(), p.value())),
-                NodeState::Source(_)
-                | NodeState::Drain(_)
-                | NodeState::Converter(_)
-                | NodeState::EndCondition(_) => None,
-            })
-            .collect();
+        let mut snapshot = pool_snapshot(&node_states);
+        let register_values = evaluate_registers(
+            &register_bindings,
+            &snapshot,
+            &mut node_states,
+            diagram.default_die,
+        )?;
+        snapshot.extend(register_values);
         let env = SnapshotEnv::new(&snapshot, diagram.default_die);
         let inhibited = inhibited_nodes(&activators, &snapshot)?;
         let mut trigger_origin_satisfied = BTreeMap::<String, bool>::new();
@@ -303,7 +311,10 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                                 target.stage_inbound(accepted);
                             }
                         }
-                        Some(NodeState::Source(_)) | Some(NodeState::EndCondition(_)) | None => {}
+                        Some(NodeState::Source(_))
+                        | Some(NodeState::EndCondition(_))
+                        | Some(NodeState::Register(_))
+                        | None => {}
                     }
                 }
                 Some(NodeState::Converter(_)) => {
@@ -321,7 +332,10 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                 // A validated diagram always has supported endpoints.
                 // Missing/drain origins are reachable only on hand-constructed
                 // unvalidated input and stage nothing.
-                Some(NodeState::Drain(_)) | Some(NodeState::EndCondition(_)) | None => {}
+                Some(NodeState::Drain(_))
+                | Some(NodeState::EndCondition(_))
+                | Some(NodeState::Register(_))
+                | None => {}
             }
         }
 
@@ -393,6 +407,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
                 NodeState::Source(_)
                 | NodeState::Drain(_)
                 | NodeState::Converter(_)
+                | NodeState::Register(_)
                 | NodeState::EndCondition(_) => {}
             }
         }
@@ -413,7 +428,7 @@ pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineErro
         }
 
         for binding in &end_conditions {
-            let value = charted_value(&node_states, binding.origin_pool_id.as_str());
+            let value = charted_value(&node_states, binding.origin_node_id.as_str());
             if resolve_condition(binding.label.as_str(), value)? {
                 end_condition_id = Some(binding.end_condition_id.clone());
                 break;
@@ -480,14 +495,21 @@ pub fn run_multiple(diagram: &Diagram, params: MultiRunParams) -> Result<BatchRe
 #[derive(Debug, Clone)]
 struct EndConditionBinding {
     end_condition_id: String,
-    origin_pool_id: String,
+    origin_node_id: String,
     label: String,
 }
 
 #[derive(Debug, Clone)]
 struct ActivatorBinding {
-    origin_pool_id: String,
+    origin_node_id: String,
     label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RegisterBinding {
+    register_id: String,
+    formula: String,
+    inputs: BTreeMap<char, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -514,6 +536,71 @@ struct ModifierBinding {
     target_kind: ModifierTargetKind,
     target_id: String,
     modifier: Modifier,
+}
+
+fn build_register_bindings(diagram: &Diagram) -> Vec<RegisterBinding> {
+    let mut bindings = Vec::new();
+    for node in &diagram.nodes {
+        let crate::model::Node::Register(register) = node else {
+            continue;
+        };
+        let inputs = diagram
+            .connections
+            .iter()
+            .filter(|conn| conn.kind == ConnectionKind::State && conn.target_id == register.id)
+            .filter_map(|conn| {
+                crate::validate::register_input_letter(conn.label.as_str())
+                    .map(|letter| (letter, conn.origin_id.clone()))
+            })
+            .collect::<BTreeMap<_, _>>();
+        bindings.push(RegisterBinding {
+            register_id: register.id.clone(),
+            formula: register.formula.clone(),
+            inputs,
+        });
+    }
+    bindings.sort_by(|left, right| left.register_id.cmp(&right.register_id));
+    bindings
+}
+
+fn evaluate_registers(
+    bindings: &[RegisterBinding],
+    pool_snapshot: &BTreeMap<String, u64>,
+    node_states: &mut BTreeMap<String, NodeState>,
+    default_die: Option<u32>,
+) -> Result<BTreeMap<String, u64>, EngineError> {
+    let mut values = BTreeMap::new();
+    for binding in bindings {
+        let letter_snapshot = binding
+            .inputs
+            .iter()
+            .map(|(letter, pool_id)| {
+                (
+                    letter.to_string(),
+                    pool_snapshot.get(pool_id.as_str()).copied().unwrap_or(0),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let env = SnapshotEnv::new(&letter_snapshot, default_die);
+        let value = resolve_formula(binding.formula.as_str(), &env)?;
+        if let Some(NodeState::Register(register)) =
+            node_states.get_mut(binding.register_id.as_str())
+        {
+            register.set_value(value);
+        }
+        values.insert(binding.register_id.clone(), value);
+    }
+    Ok(values)
+}
+
+fn pool_snapshot(states: &BTreeMap<String, NodeState>) -> BTreeMap<String, u64> {
+    states
+        .iter()
+        .filter_map(|(id, st)| match st {
+            NodeState::Pool(p) => Some((id.clone(), p.value())),
+            _ => None,
+        })
+        .collect()
 }
 
 fn build_modifier_bindings(
@@ -693,6 +780,7 @@ fn pool_deltas_after_commit(
             NodeState::Source(_)
             | NodeState::Drain(_)
             | NodeState::Converter(_)
+            | NodeState::Register(_)
             | NodeState::EndCondition(_) => None,
         })
         .collect()
@@ -783,9 +871,12 @@ fn activators_by_target(
         if resolve_trigger(conn.label.as_str()).is_ok() {
             continue;
         }
+        if crate::validate::register_input_letter(conn.label.as_str()).is_some() {
+            continue;
+        }
         if !matches!(
             states.get(conn.origin_id.as_str()),
-            Some(NodeState::Pool(_))
+            Some(NodeState::Pool(_)) | Some(NodeState::Register(_))
         ) {
             continue;
         }
@@ -799,7 +890,7 @@ fn activators_by_target(
             .entry(conn.target_id.clone())
             .or_default()
             .push(ActivatorBinding {
-                origin_pool_id: conn.origin_id.clone(),
+                origin_node_id: conn.origin_id.clone(),
                 label: conn.label.clone(),
             });
     }
@@ -815,7 +906,7 @@ fn inhibited_nodes(
         let mut all_true = true;
         for binding in bindings {
             let value = snapshot
-                .get(binding.origin_pool_id.as_str())
+                .get(binding.origin_node_id.as_str())
                 .copied()
                 .unwrap_or(0);
             if !resolve_condition(binding.label.as_str(), value)? {
@@ -870,15 +961,16 @@ fn free_space_for_pool(
 }
 
 /// The current value of a charted node. Charted nodes are always pools in M1
-/// (the schema rejects `showInChart` on a source), so the non-pool arm is
-/// unreachable; `0` is a safe non-panicking default.
+/// or passive registers; `0` is a safe non-panicking default for uncharted node
+/// kinds on hand-constructed diagrams.
 fn charted_value(states: &BTreeMap<String, NodeState>, id: &str) -> u64 {
     match states.get(id) {
         Some(NodeState::Pool(p)) => p.value(),
+        Some(NodeState::Register(r)) => r.value(),
         _ => {
             debug_assert!(
                 false,
-                "charted node {id:?} is not a pool; validated diagrams cannot reach this"
+                "charted node {id:?} is not a pool/register; validated diagrams cannot reach this"
             );
             0
         }

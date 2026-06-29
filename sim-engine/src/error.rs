@@ -46,6 +46,8 @@ pub enum EngineError {
     Modifier(sim_expression::LabelError),
     /// A trigger state connection `label` could not be resolved.
     Trigger(sim_expression::LabelError),
+    /// A passive register `formula` could not be resolved.
+    Formula(sim_expression::LabelError),
     /// A parsed modifier could not be applied to an origin delta.
     ModifierApplication(String),
 }
@@ -70,6 +72,7 @@ impl fmt::Display for EngineError {
             EngineError::Condition(e) => write!(f, "condition resolution failed: {e}"),
             EngineError::Modifier(e) => write!(f, "modifier resolution failed: {e}"),
             EngineError::Trigger(e) => write!(f, "trigger resolution failed: {e}"),
+            EngineError::Formula(e) => write!(f, "formula resolution failed: {e}"),
             EngineError::ModifierApplication(msg) => {
                 write!(f, "modifier application failed: {msg}")
             }
@@ -84,7 +87,8 @@ impl Error for EngineError {
             EngineError::Flow(e)
             | EngineError::Condition(e)
             | EngineError::Modifier(e)
-            | EngineError::Trigger(e) => Some(e),
+            | EngineError::Trigger(e)
+            | EngineError::Formula(e) => Some(e),
             _ => None,
         }
     }

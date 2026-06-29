@@ -12,11 +12,11 @@
 //!    cross-element uniqueness.
 //! 3. [`check_endpoints`] enforces the M1 referential constraints that pure JSON
 //!    Schema cannot express: resource endpoint pairs, state activator endpoint
-//!    pairs, node and label modifier endpoint pairs, `"all"` placement, bare
-//!    dice `defaultDie` requirements, self-loop rejection, capacity constraints,
-//!    converter arity, end-condition arity, modifier-only node/connection id
-//!    disjointness, no modifier chaining, and fixed-integer-only label-modifier
-//!    targets.
+//!    pairs, register input/output rules, node and label modifier endpoint
+//!    pairs, `"all"` placement, bare dice `defaultDie` requirements, self-loop
+//!    rejection, capacity constraints, converter arity, end-condition arity,
+//!    modifier-only node/connection id disjointness, no modifier chaining, and
+//!    fixed-integer-only label-modifier targets.
 //!
 //! ## Vendored schema
 //!
@@ -31,6 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
+use sim_expression::Environment;
 
 use crate::error::EngineError;
 use crate::model::{ConnectionKind, Diagram};
@@ -63,9 +64,10 @@ pub fn validate_schema(diagram: &Value) -> Result<(), EngineError> {
 
 /// Enforce the M1 endpoint constraints: each resource connection must be
 /// `source -> pool`, `pool -> pool`, `pool -> drain`, `pool -> converter`, or
-/// `converter -> pool`; each state connection must be a `pool`-origin
-/// activator (`pool -> source`, `pool -> drain`, `pool -> endCondition`), node
-/// modifier (`pool -> pool`), or label modifier (`pool -> resource connection`);
+/// `converter -> pool`; each state connection must be a pool/register-origin
+/// activator targeting a source, drain, or endCondition, a pool-to-register
+/// input binding, a node modifier (`pool -> pool`), or a label modifier
+/// (`pool -> resource connection`);
 /// `"all"` is valid only for non-converter pull connections; bare dice labels
 /// require `defaultDie`; self-loops are rejected; capacity pools must start
 /// within capacity and have at most one inbound resource connection; each pool
@@ -88,6 +90,8 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
     let mut activator_targets = BTreeMap::<String, usize>::new();
     let mut end_condition_inbound = BTreeMap::<String, usize>::new();
     let mut end_condition_other = BTreeMap::<&str, usize>::new();
+    let mut register_inputs = BTreeMap::<String, BTreeMap<char, String>>::new();
+    let mut register_outputs = BTreeMap::<String, usize>::new();
     let mut modifier_seen = false;
     let mut node_modifier_targets = BTreeSet::<String>::new();
     let mut modifier_connection_origins = BTreeMap::<String, String>::new();
@@ -115,6 +119,10 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
                 end_condition_other
                     .entry(end_condition.id.as_str())
                     .or_default();
+            }
+            crate::model::Node::Register(register) => {
+                register_inputs.entry(register.id.clone()).or_default();
+                register_outputs.entry(register.id.clone()).or_default();
             }
             crate::model::Node::Drain(drain) => {
                 if drain.activation_mode == crate::model::ActivationMode::Passive {
@@ -144,11 +152,30 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
         if c.kind == ConnectionKind::State {
             match classify_state_connection(diagram, c) {
                 Ok(StateConnectionClassification::ConditionActivator {
-                    target_node_id, ..
+                    origin_node_id,
+                    target_node_id,
+                    ..
                 }) => {
                     *activator_targets.entry(target_node_id.clone()).or_default() += 1;
+                    if origin.is_some_and(|node| node.is_register()) {
+                        *register_outputs.entry(origin_node_id).or_default() += 1;
+                    }
                     if target.is_some_and(|node| node.is_end_condition()) {
                         *end_condition_inbound.entry(target_node_id).or_default() += 1;
+                    }
+                }
+                Ok(StateConnectionClassification::RegisterInput {
+                    origin_pool_id,
+                    target_register_id,
+                    letter,
+                }) => {
+                    let inputs = register_inputs
+                        .entry(target_register_id.clone())
+                        .or_default();
+                    if let Some(previous_origin) = inputs.insert(letter, origin_pool_id.clone()) {
+                        violations.push(format!(
+                            "register '{target_register_id}' has duplicate input letter '{letter}' from pools '{previous_origin}' and '{origin_pool_id}'"
+                        ));
                     }
                 }
                 Ok(StateConnectionClassification::Trigger {
@@ -436,6 +463,54 @@ pub fn check_endpoints(diagram: &Diagram) -> Result<(), EngineError> {
         }
     }
 
+    for node in &diagram.nodes {
+        let crate::model::Node::Register(register) = node else {
+            continue;
+        };
+        let inputs = register_inputs
+            .get(register.id.as_str())
+            .cloned()
+            .unwrap_or_default();
+        if inputs.is_empty() {
+            violations.push(format!(
+                "register '{}' has no input state connections; at least one is required",
+                register.id
+            ));
+        }
+        let output_count = register_outputs
+            .get(register.id.as_str())
+            .copied()
+            .unwrap_or(0);
+        if output_count != 1 {
+            violations.push(format!(
+                "register '{}' has {output_count} output activator state connections; exactly one is required",
+                register.id
+            ));
+        }
+
+        match register_formula_variables(register.formula.as_str()) {
+            Ok(vars) => {
+                let declared = inputs.keys().copied().collect::<BTreeSet<_>>();
+                for missing in vars.difference(&declared) {
+                    violations.push(format!(
+                        "register '{}': formula references undeclared input letter '{}'",
+                        register.id, missing
+                    ));
+                }
+                for unused in declared.difference(&vars) {
+                    violations.push(format!(
+                        "register '{}': input letter '{}' is not referenced by formula",
+                        register.id, unused
+                    ));
+                }
+            }
+            Err(err) => violations.push(format!(
+                "register '{}': formula {:?} is not resolvable: {err}",
+                register.id, register.formula
+            )),
+        }
+    }
+
     if violations.is_empty() {
         Ok(())
     } else {
@@ -486,8 +561,13 @@ fn endpoint_pair_is_pool_to_pool(diagram: &Diagram, connection: &crate::model::C
 #[allow(dead_code)] // Kept visible to tests and endpoint-validation helpers.
 pub(crate) enum StateConnectionClassification {
     ConditionActivator {
-        origin_pool_id: String,
+        origin_node_id: String,
         target_node_id: String,
+    },
+    RegisterInput {
+        origin_pool_id: String,
+        target_register_id: String,
+        letter: char,
     },
     NodeModifier {
         origin_pool_id: String,
@@ -526,12 +606,6 @@ pub(crate) fn classify_state_connection(
             connection.id, connection.origin_id
         ));
     };
-    if !origin.is_pool() {
-        return Err(format!(
-            "connection {}: state endpoint pair '{} -> {}' is not supported in M1: origin must be a pool",
-            connection.id, connection.origin_id, connection.target_id
-        ));
-    }
 
     let target_node = diagram
         .nodes
@@ -549,6 +623,71 @@ pub(crate) fn classify_state_connection(
     }
 
     if let Some(target_node) = target_node {
+        if target_node.is_register() {
+            let Some(letter) = register_input_letter(connection.label.as_str()) else {
+                return Err(format!(
+                    "connection {}: register input label {:?} must be a single lowercase letter",
+                    connection.id, connection.label
+                ));
+            };
+            if !origin.is_pool() {
+                return Err(format!(
+                    "connection {}: register input origin '{}' must be a pool",
+                    connection.id, connection.origin_id
+                ));
+            }
+            return Ok(StateConnectionClassification::RegisterInput {
+                origin_pool_id: connection.origin_id.clone(),
+                target_register_id: connection.target_id.clone(),
+                letter,
+            });
+        }
+
+        if register_input_letter(connection.label.as_str()).is_some() {
+            return Err(format!(
+                "connection {}: single-letter register input label {:?} must target a register",
+                connection.id, connection.label
+            ));
+        }
+
+        if origin.is_register() {
+            if target_node.is_source() || target_node.is_drain() || target_node.is_end_condition() {
+                crate::condition::resolve_condition(&connection.label, 0).map_err(|err| {
+                    format!(
+                        "connection {}: condition label {:?} is not resolvable: {err}",
+                        connection.id, connection.label
+                    )
+                })?;
+                if target_node.is_drain() && !target_node.is_automatic_drain() {
+                    return Err(format!(
+                        "connection {}: activator target '{}' must be an automatic drain",
+                        connection.id, connection.target_id
+                    ));
+                }
+                return Ok(StateConnectionClassification::ConditionActivator {
+                    origin_node_id: connection.origin_id.clone(),
+                    target_node_id: connection.target_id.clone(),
+                });
+            }
+            return Err(format!(
+                "connection {}: register-origin outputs must be condition activators targeting source, automatic drain, or endCondition",
+                connection.id
+            ));
+        }
+
+        if !origin.is_pool() {
+            if target_node.is_source() || target_node.is_drain() || target_node.is_end_condition() {
+                return Err(format!(
+                    "connection {}: activator origins must be pool nodes or register nodes",
+                    connection.id
+                ));
+            }
+            return Err(format!(
+                "connection {}: state endpoint pair '{} -> {}' is not supported in M1: origin must be a pool",
+                connection.id, connection.origin_id, connection.target_id
+            ));
+        }
+
         match crate::trigger::resolve_trigger(&connection.label) {
             Ok(kind) => {
                 if !target_node.is_drain() {
@@ -581,7 +720,7 @@ pub(crate) fn classify_state_connection(
                 ));
             }
             return Ok(StateConnectionClassification::ConditionActivator {
-                origin_pool_id: connection.origin_id.clone(),
+                origin_node_id: connection.origin_id.clone(),
                 target_node_id: connection.target_id.clone(),
             });
         }
@@ -606,6 +745,18 @@ pub(crate) fn classify_state_connection(
     }
 
     if target_resource.is_some() {
+        if register_input_letter(connection.label.as_str()).is_some() {
+            return Err(format!(
+                "connection {}: single-letter register input label {:?} must target a register",
+                connection.id, connection.label
+            ));
+        }
+        if !origin.is_pool() {
+            return Err(format!(
+                "connection {}: modifier origins must be pool nodes",
+                connection.id
+            ));
+        }
         crate::modifier::resolve_modifier(&connection.label).map_err(|err| {
             format!(
                 "connection {}: modifier label {:?} is not resolvable: {err}",
@@ -624,6 +775,87 @@ pub(crate) fn classify_state_connection(
         "connection {}: targetId '{}' references no node or resource connection",
         connection.id, connection.target_id
     ))
+}
+
+pub(crate) fn register_input_letter(label: &str) -> Option<char> {
+    let mut chars = label.chars();
+    let letter = chars.next()?;
+    if chars.next().is_none() && letter.is_ascii_lowercase() {
+        Some(letter)
+    } else {
+        None
+    }
+}
+
+struct AllLettersEnv;
+
+impl Environment for AllLettersEnv {
+    fn node_value(&self, id: &str) -> Option<f64> {
+        register_input_letter(id).map(|_| 0.0)
+    }
+
+    fn default_die(&self) -> Option<u32> {
+        None
+    }
+}
+
+fn register_formula_variables(formula: &str) -> Result<BTreeSet<char>, EngineError> {
+    crate::formula::resolve_formula(formula, &AllLettersEnv)?;
+
+    let mut vars = BTreeSet::new();
+    let mut pos = 0;
+    loop {
+        skip_ws_str(formula, &mut pos);
+        let Some(variable) = formula[pos..].chars().next() else {
+            break;
+        };
+        if variable.is_ascii_lowercase() {
+            vars.insert(variable);
+        }
+        pos += variable.len_utf8();
+
+        skip_ws_str(formula, &mut pos);
+        if let Some(op) = ["==", "!=", ">=", "<=", "=", ">", "<"]
+            .iter()
+            .find(|op| formula[pos..].starts_with(**op))
+        {
+            pos += op.len();
+        }
+
+        skip_ws_str(formula, &mut pos);
+        if formula[pos..].starts_with('-') {
+            pos += 1;
+        }
+        while let Some(c) = formula[pos..].chars().next() {
+            if c.is_ascii_digit() {
+                pos += c.len_utf8();
+            } else {
+                break;
+            }
+        }
+
+        skip_ws_str(formula, &mut pos);
+        if pos >= formula.len() {
+            break;
+        }
+        if formula[pos..].starts_with("and") {
+            pos += "and".len();
+        } else {
+            break;
+        }
+    }
+
+    Ok(vars)
+}
+
+fn skip_ws_str(s: &str, pos: &mut usize) {
+    while let Some(c) = s[*pos..].chars().next() {
+        if c.is_ascii_whitespace() {
+            *pos += c.len_utf8();
+        } else {
+            break;
+        }
+    }
 }
 
 /// Enforce that every node id is unique.
@@ -956,7 +1188,7 @@ mod tests {
         assert_eq!(
             classify_state_connection(&d, &d.connections[1]).unwrap(),
             StateConnectionClassification::ConditionActivator {
-                origin_pool_id: "pool".to_string(),
+                origin_node_id: "pool".to_string(),
                 target_node_id: "src".to_string()
             }
         );
@@ -1090,7 +1322,10 @@ mod tests {
             };
             match check_endpoints(&d) {
                 Err(EngineError::Validation(v)) => assert!(
-                    v.iter().any(|m| m.contains("state endpoint pair")),
+                    v.iter().any(|m| {
+                        m.contains("state endpoint pair")
+                            || m.contains("activator origins must be pool nodes or register nodes")
+                    }),
                     "{origin}->{target} got: {v:?}"
                 ),
                 other => panic!("expected Validation for {origin}->{target}, got: {other:?}"),

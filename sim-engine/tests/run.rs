@@ -432,6 +432,63 @@ fn activator_conjunction_matches_sim_spec_golden() {
 }
 
 #[test]
+fn passive_register_end_condition_matches_sim_spec_golden() {
+    const FIXTURE: &str =
+        include_str!("../../sim-spec/fixtures/passive-register-end-condition.json");
+    let out = run_fixture(FIXTURE);
+    assert_eq!(out, fixture_expect(FIXTURE));
+    assert_eq!(out["series"]["p"], serde_json::json!([0, 1, 2, 3, 4, 5, 6]));
+    assert_eq!(out["series"]["q"], serde_json::json!([5, 4, 3, 2, 1, 0, 0]));
+    assert_eq!(
+        out["series"]["reg"],
+        serde_json::json!([0, 0, 0, 0, 0, 0, 1])
+    );
+    assert_eq!(out["endConditionId"], serde_json::json!("done"));
+}
+
+#[test]
+fn passive_register_reads_start_of_step_not_post_commit() {
+    const FIXTURE: &str =
+        include_str!("../../sim-spec/fixtures/passive-register-end-condition.json");
+    let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    let diagram = load_value(fixture["diagram"].clone()).unwrap();
+    let result = run(&diagram, params("quick", 0, 5)).unwrap();
+
+    assert_eq!(result.series()["p"], vec![0, 1, 2, 3, 4, 5]);
+    assert_eq!(result.series()["q"], vec![5, 4, 3, 2, 1, 0]);
+    assert_eq!(result.series()["reg"], vec![0, 0, 0, 0, 0, 0]);
+    assert_eq!(result.end_condition_id(), None);
+}
+
+#[test]
+fn passive_register_can_gate_source_activator() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "clock", "type": "source", "activationMode": "automatic" },
+            { "id": "p", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "reg", "type": "register", "mode": "passive", "formula": "a>=2", "showInChart": true },
+            { "id": "gated", "type": "source", "activationMode": "automatic" },
+            { "id": "out", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "tick", "kind": "resource", "originId": "clock", "targetId": "p", "label": "1" },
+            { "id": "p_reg", "kind": "state", "originId": "p", "targetId": "reg", "label": "a" },
+            { "id": "reg_gate", "kind": "state", "originId": "reg", "targetId": "gated", "label": ">=1" },
+            { "id": "gated_out", "kind": "resource", "originId": "gated", "targetId": "out", "label": "1" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let result = run(&diagram, params("quick", 0, 4)).unwrap();
+    assert_eq!(result.series()["p"], vec![0, 1, 2, 3, 4]);
+    assert_eq!(result.series()["reg"], vec![0, 0, 0, 1, 1]);
+    assert_eq!(result.series()["out"], vec![0, 0, 0, 1, 2]);
+}
+
+#[test]
 fn inhibited_dice_source_draws_only_after_activator_passes() {
     let diagram = load(
         r#"{

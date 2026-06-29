@@ -50,8 +50,8 @@ pub struct Diagram {
     pub connections: Vec<Connection>,
 }
 
-/// An M1 node — exactly one of a `source`, `pool`, `drain`, `converter`, or
-/// `endCondition`,
+/// An M1 node — exactly one of a `source`, `pool`, `drain`, `converter`,
+/// `register`, or `endCondition`,
 /// discriminated by the `type` tag. Modelling this as an enum (rather than a
 /// struct with optional fields) is what makes a malformed combination — e.g. a
 /// source with `resources`, or a pool without — unrepresentable / rejected.
@@ -66,6 +66,8 @@ pub enum Node {
     Drain(DrainNode),
     /// An automatic resource converter with one input and one output.
     Converter(ConverterNode),
+    /// A passive formula node that exposes an integer value.
+    Register(RegisterNode),
     /// A state activator that can terminate a quick run.
     #[serde(rename = "endCondition")]
     EndCondition(EndConditionNode),
@@ -173,8 +175,27 @@ pub struct ConverterNode {
     pub show_in_chart: Option<bool>,
 }
 
-/// An `endCondition` node. It has exactly one inbound pool state activator and
-/// carries no resources or value series.
+/// A passive `register` node. It computes `formula` over single-letter input
+/// bindings at the start of each step and exposes the resulting integer value.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterNode {
+    /// Unique node id, referenced by state connections.
+    pub id: String,
+    /// Display name (human-facing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Register mode. M1 supports only `"passive"`.
+    pub mode: RegisterMode,
+    /// Formula evaluated over input letters.
+    pub formula: String,
+    /// Whether the register's computed value series is recorded.
+    #[serde(rename = "showInChart", default)]
+    pub show_in_chart: bool,
+}
+
+/// An `endCondition` node. It has exactly one inbound pool/register state
+/// activator and carries no resources or value series.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndConditionNode {
@@ -210,6 +231,14 @@ pub enum ActivationMode {
     /// The node fires automatically each executed step.
     Automatic,
     /// The drain fires only when a trigger state connection fires it.
+    Passive,
+}
+
+/// How a register computes its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RegisterMode {
+    /// Passive registers are recomputed from input bindings each step.
     Passive,
 }
 
@@ -264,6 +293,7 @@ impl Node {
             Node::Pool(p) => &p.id,
             Node::Drain(d) => &d.id,
             Node::Converter(c) => &c.id,
+            Node::Register(r) => &r.id,
             Node::EndCondition(e) => &e.id,
         }
     }
@@ -310,19 +340,25 @@ impl Node {
         matches!(self, Node::Converter(_))
     }
 
+    /// Whether this node is a `register`.
+    pub fn is_register(&self) -> bool {
+        matches!(self, Node::Register(_))
+    }
+
     /// Whether this node is an `endCondition`.
     pub fn is_end_condition(&self) -> bool {
         matches!(self, Node::EndCondition(_))
     }
 
-    /// Whether this node's value series is recorded. Only pools can be charted
-    /// in M1 (a source carries no value series).
+    /// Whether this node's value series is recorded. Pools and passive
+    /// registers can be charted in M1.
     pub fn show_in_chart(&self) -> bool {
         match self {
             Node::Source(_) => false,
             Node::Pool(p) => p.show_in_chart,
             Node::Drain(_) => false,
             Node::Converter(_) => false,
+            Node::Register(r) => r.show_in_chart,
             Node::EndCondition(_) => false,
         }
     }
@@ -335,6 +371,7 @@ impl Node {
             Node::Pool(p) => Some(p.resources.default),
             Node::Drain(_) => None,
             Node::Converter(_) => None,
+            Node::Register(_) => None,
             Node::EndCondition(_) => None,
         }
     }

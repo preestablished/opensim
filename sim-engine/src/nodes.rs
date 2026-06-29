@@ -54,6 +54,8 @@ pub enum NodeState {
     Converter(ConverterState),
     /// An end condition carries no runtime state.
     EndCondition(EndConditionState),
+    /// A passive register with its computed value for the current step.
+    Register(RegisterState),
 }
 
 impl NodeState {
@@ -70,6 +72,7 @@ impl NodeState {
             Node::Drain(_) => NodeState::Drain(DrainState::new()),
             Node::Converter(_) => NodeState::Converter(ConverterState::new()),
             Node::EndCondition(_) => NodeState::EndCondition(EndConditionState::new()),
+            Node::Register(_) => NodeState::Register(RegisterState::new()),
         }
     }
 }
@@ -120,6 +123,29 @@ impl EndConditionState {
     /// Create an endCondition's runtime state.
     pub fn new() -> Self {
         EndConditionState
+    }
+}
+
+/// Runtime state of a passive `register`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RegisterState {
+    value: u64,
+}
+
+impl RegisterState {
+    /// Create a register runtime state with its zero baseline.
+    pub fn new() -> Self {
+        RegisterState { value: 0 }
+    }
+
+    /// Current computed register value.
+    pub fn value(&self) -> u64 {
+        self.value
+    }
+
+    /// Replace the current computed register value.
+    pub fn set_value(&mut self, value: u64) {
+        self.value = value;
     }
 }
 
@@ -472,6 +498,7 @@ mod tests {
                 }
                 NodeState::Drain(_) => assert!(node.is_drain()),
                 NodeState::Converter(_) => assert!(node.is_converter()),
+                NodeState::Register(_) => assert!(node.is_register()),
                 NodeState::EndCondition(_) => assert!(node.is_end_condition()),
             }
         }

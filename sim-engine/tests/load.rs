@@ -351,6 +351,37 @@ fn loads_end_condition_with_state_connection_and_explicit_show_in_chart_false() 
 }
 
 #[test]
+fn loads_passive_register_and_round_trips_fields() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 2 } },
+        { "id": "reg", "type": "register", "label": "Ready", "mode": "passive", "formula": "a>=1", "showInChart": true },
+        { "id": "done", "type": "endCondition" }
+      ],
+      "connections": [
+        { "id": "pool_reg", "kind": "state", "originId": "pool", "targetId": "reg", "label": "a" },
+        { "id": "reg_done", "kind": "state", "originId": "reg", "targetId": "done", "label": ">=1" }
+      ]
+    }"#;
+    let d = load(diagram).expect("valid passive register diagram loads");
+    let register = d.nodes.iter().find(|n| n.id() == "reg").unwrap();
+    assert!(register.is_register());
+    assert!(register.show_in_chart());
+    assert_eq!(register.initial_count(), None);
+
+    let round_tripped = serde_json::to_value(&d).unwrap();
+    assert_eq!(
+        round_tripped["nodes"][1]["mode"],
+        serde_json::json!("passive")
+    );
+    assert_eq!(
+        round_tripped["nodes"][1]["formula"],
+        serde_json::json!("a>=1")
+    );
+}
+
+#[test]
 fn loads_source_and_drain_state_activators() {
     let diagram = r#"{
       "version": 1,
@@ -375,6 +406,154 @@ fn loads_source_and_drain_state_activators() {
             .count(),
         2
     );
+}
+
+#[test]
+fn rejects_register_interactive_mode() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "reg", "type": "register", "mode": "interactive", "formula": "a>=0" }
+      ],
+      "connections": [
+        { "id": "pool_reg", "kind": "state", "originId": "pool", "targetId": "reg", "label": "a" }
+      ]
+    }"#;
+    assert_schema_rejected(diagram);
+}
+
+#[test]
+fn rejects_register_missing_formula() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "reg", "type": "register", "mode": "passive" }
+      ],
+      "connections": [
+        { "id": "pool_reg", "kind": "state", "originId": "pool", "targetId": "reg", "label": "a" }
+      ]
+    }"#;
+    assert_schema_rejected(diagram);
+}
+
+#[test]
+fn rejects_register_input_from_non_pool() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "reg", "type": "register", "mode": "passive", "formula": "a>=0" },
+        { "id": "done", "type": "endCondition" }
+      ],
+      "connections": [
+        { "id": "src_reg", "kind": "state", "originId": "src", "targetId": "reg", "label": "a" },
+        { "id": "reg_done", "kind": "state", "originId": "reg", "targetId": "done", "label": ">=1" }
+      ]
+    }"#;
+    assert_validation_contains(diagram, "register input origin");
+}
+
+#[test]
+fn rejects_non_letter_register_input_label() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "reg", "type": "register", "mode": "passive", "formula": "a>=0" },
+        { "id": "done", "type": "endCondition" }
+      ],
+      "connections": [
+        { "id": "pool_reg", "kind": "state", "originId": "pool", "targetId": "reg", "label": ">=1" },
+        { "id": "reg_done", "kind": "state", "originId": "reg", "targetId": "done", "label": ">=1" }
+      ]
+    }"#;
+    assert_validation_contains(diagram, "single lowercase letter");
+}
+
+#[test]
+fn rejects_letter_label_targeting_non_register() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "src", "type": "source", "activationMode": "automatic" }
+      ],
+      "connections": [
+        { "id": "bad", "kind": "state", "originId": "pool", "targetId": "src", "label": "a" }
+      ]
+    }"#;
+    assert_validation_contains(diagram, "must target a register");
+}
+
+#[test]
+fn rejects_register_formula_referencing_undeclared_letter() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "reg", "type": "register", "mode": "passive", "formula": "a>=0 and b==0" },
+        { "id": "done", "type": "endCondition" }
+      ],
+      "connections": [
+        { "id": "pool_reg", "kind": "state", "originId": "pool", "targetId": "reg", "label": "a" },
+        { "id": "reg_done", "kind": "state", "originId": "reg", "targetId": "done", "label": ">=1" }
+      ]
+    }"#;
+    assert_validation_contains(diagram, "undeclared input letter 'b'");
+}
+
+#[test]
+fn rejects_malformed_register_formula() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "reg", "type": "register", "mode": "passive", "formula": "a>=0 or a==2" },
+        { "id": "done", "type": "endCondition" }
+      ],
+      "connections": [
+        { "id": "pool_reg", "kind": "state", "originId": "pool", "targetId": "reg", "label": "a" },
+        { "id": "reg_done", "kind": "state", "originId": "reg", "targetId": "done", "label": ">=1" }
+      ]
+    }"#;
+    assert_validation_contains(diagram, "formula");
+}
+
+#[test]
+fn rejects_register_without_output_activator() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "reg", "type": "register", "mode": "passive", "formula": "a>=0" }
+      ],
+      "connections": [
+        { "id": "pool_reg", "kind": "state", "originId": "pool", "targetId": "reg", "label": "a" }
+      ]
+    }"#;
+    assert_validation_contains(diagram, "output activator state connections");
+}
+
+#[test]
+fn rejects_duplicate_register_input_letter() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "a", "type": "pool", "resources": { "default": 0 } },
+        { "id": "b", "type": "pool", "resources": { "default": 0 } },
+        { "id": "reg", "type": "register", "mode": "passive", "formula": "x>=0" },
+        { "id": "done", "type": "endCondition" }
+      ],
+      "connections": [
+        { "id": "a_reg", "kind": "state", "originId": "a", "targetId": "reg", "label": "x" },
+        { "id": "b_reg", "kind": "state", "originId": "b", "targetId": "reg", "label": "x" },
+        { "id": "reg_done", "kind": "state", "originId": "reg", "targetId": "done", "label": ">=1" }
+      ]
+    }"#;
+    assert_validation_contains(diagram, "duplicate input letter 'x'");
 }
 
 #[test]
@@ -844,7 +1023,8 @@ fn rejects_source_activator_with_non_pool_origin() {
     }"#;
     match assert_rejected(diagram) {
         EngineError::Validation(v) => assert!(
-            v.iter().any(|m| m.contains("state endpoint pair")),
+            v.iter()
+                .any(|m| m.contains("activator origins must be pool nodes or register nodes")),
             "got: {v:?}"
         ),
         other => panic!("expected a validation error, got: {other}"),

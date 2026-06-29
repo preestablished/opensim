@@ -3,14 +3,15 @@
 //! The deterministic headless simulation core for the node-based resource-economy
 //! platform. Milestone 1 now covers the shared sim-spec fixture surface: a
 //! discrete time loop running a synchronous snapshot/stage/commit step
-//! model over `source`, `pool`, `drain`, `converter`, and `endCondition` nodes
-//! with resource connections, activators, dice/fixed/`all` flow-rate labels, and
-//! state modifiers.
+//! model over `source`, `pool`, `drain`, `converter`, `register`, and
+//! `endCondition` nodes with resource connections, activators, dice/fixed/`all`
+//! flow-rate labels, register formulas, and state modifiers.
 //!
-//! The M1 step pipeline is: snapshot → eligibility → flow resolve + stage →
-//! commit → post-commit modifiers → record/end-condition check → step-limit
-//! check. Node modifiers apply directly to committed pool state before recording;
-//! label modifiers update fixed integer resource rates used by the next step.
+//! The M1 step pipeline is: snapshot → register evaluation → eligibility →
+//! flow resolve + stage → commit → post-commit modifiers → record/end-condition
+//! check → step-limit check. Node modifiers apply directly to committed pool
+//! state before recording; label modifiers update fixed integer resource rates
+//! used by the next step.
 //!
 //! This file declares every module up front so module *bodies* are filled in by
 //! their own milestone beads with minimal contention. `lib.rs` is the one
@@ -25,6 +26,7 @@ pub mod engine;
 pub mod env;
 pub mod error;
 pub mod flow;
+pub mod formula;
 pub mod model;
 pub mod modifier;
 pub mod nodes;
