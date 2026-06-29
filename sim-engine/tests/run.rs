@@ -593,6 +593,65 @@ fn end_conditions_observe_post_modifier_recorded_value() {
 }
 
 #[test]
+fn multiple_modifiers_sum_deterministically_at_public_run_surface() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "origin", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "target", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "out", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "feed_origin", "kind": "resource", "originId": "src", "targetId": "origin", "label": "1" },
+            { "id": "feed_out", "kind": "resource", "originId": "src", "targetId": "out", "label": "1" },
+            { "id": "z_node_plus_two", "kind": "state", "originId": "origin", "targetId": "target", "label": "+2" },
+            { "id": "a_node_minus_one", "kind": "state", "originId": "origin", "targetId": "target", "label": "-1" },
+            { "id": "z_label_plus_two", "kind": "state", "originId": "origin", "targetId": "feed_out", "label": "+2" },
+            { "id": "a_label_minus_one", "kind": "state", "originId": "origin", "targetId": "feed_out", "label": "-1" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let result = run(&diagram, params("quick", 0, 3)).unwrap();
+    assert_eq!(result.series()["origin"], vec![0, 1, 2, 3]);
+    assert_eq!(
+        result.series()["target"],
+        vec![0, 1, 2, 3],
+        "node modifiers sum to +1 per origin delta despite reversed ids"
+    );
+    assert_eq!(
+        result.series()["out"],
+        vec![0, 1, 3, 6],
+        "label modifiers sum to +1, affecting the next step's resource rate"
+    );
+}
+
+#[test]
+fn node_modifier_public_run_bypasses_target_capacity() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "origin", "type": "pool", "resources": { "default": 0 } },
+            { "id": "target", "type": "pool", "showInChart": true, "resources": { "default": 0 }, "capacity": 1 }
+          ],
+          "connections": [
+            { "id": "feed_origin", "kind": "resource", "originId": "src", "targetId": "origin", "label": "1" },
+            { "id": "mod_target", "kind": "state", "originId": "origin", "targetId": "target", "label": "+3" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let result = run(&diagram, params("quick", 0, 1)).unwrap();
+    assert_eq!(result.series()["target"], vec![0, 3]);
+}
+
+#[test]
 fn bathtub_output_is_identical_for_any_seed() {
     let diagram = load(BATHTUB_GROWTH).unwrap();
     let a = run(&diagram, params("quick", 0, 5)).unwrap();
