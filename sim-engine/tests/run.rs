@@ -512,6 +512,86 @@ fn engine_of_growth_label_modifier_matches_sim_spec_golden() {
 }
 
 #[test]
+fn integer_node_modifier_accumulates_from_origin_delta_each_step() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "origin", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "acc", "type": "pool", "showInChart": true, "resources": { "default": 1 } }
+          ],
+          "connections": [
+            { "id": "feed_origin", "kind": "resource", "originId": "src", "targetId": "origin", "label": "2" },
+            { "id": "mod_acc", "kind": "state", "originId": "origin", "targetId": "acc", "label": "+3" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let mut expected_origin = vec![0];
+    let mut expected_acc = vec![1];
+    let (mut origin, mut acc) = (0, 1);
+    for _ in 0..4 {
+        let delta_s = 2;
+        origin += delta_s;
+        acc += delta_s * 3;
+        expected_origin.push(origin);
+        expected_acc.push(acc);
+    }
+
+    let result = run(&diagram, params("quick", 0, 4)).unwrap();
+    assert_eq!(result.series()["origin"], expected_origin);
+    assert_eq!(result.series()["acc"], expected_acc);
+}
+
+#[test]
+fn fractional_node_modifier_anchors_and_fallback_are_visible_in_run_output() {
+    let diagram = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "origin", "type": "pool", "showInChart": true, "resources": { "default": 0 } },
+            { "id": "anchor_down", "type": "pool", "showInChart": true, "resources": { "default": 6 } },
+            { "id": "anchor_same", "type": "pool", "showInChart": true, "resources": { "default": 4 } },
+            { "id": "fallback", "type": "pool", "showInChart": true, "resources": { "default": 0 } }
+          ],
+          "connections": [
+            { "id": "feed_origin", "kind": "resource", "originId": "src", "targetId": "origin", "label": "1" },
+            { "id": "mod_anchor_down", "kind": "state", "originId": "origin", "targetId": "anchor_down", "label": "-2/4" },
+            { "id": "mod_anchor_same", "kind": "state", "originId": "origin", "targetId": "anchor_same", "label": "+1/3" },
+            { "id": "mod_fallback", "kind": "state", "originId": "origin", "targetId": "fallback", "label": "+3/2" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let mut expected_origin = vec![0];
+    let mut expected_anchor_down = vec![6];
+    let mut expected_anchor_same = vec![4];
+    let mut expected_fallback = vec![0];
+    let (mut origin, mut anchor_down, mut anchor_same, mut fallback) = (0, 6, 4, 0);
+    for _ in 0..3 {
+        let delta_s = 1;
+        origin += delta_s;
+        anchor_down += -2;
+        anchor_same += 0;
+        fallback += delta_s * 3 / 2;
+        expected_origin.push(origin);
+        expected_anchor_down.push(anchor_down);
+        expected_anchor_same.push(anchor_same);
+        expected_fallback.push(fallback);
+    }
+
+    let result = run(&diagram, params("quick", 0, 3)).unwrap();
+    assert_eq!(result.series()["origin"], expected_origin);
+    assert_eq!(result.series()["anchor_down"], expected_anchor_down);
+    assert_eq!(result.series()["anchor_same"], expected_anchor_same);
+    assert_eq!(result.series()["fallback"], expected_fallback);
+}
+
+#[test]
 fn zero_delta_origin_causes_no_modifier_effect() {
     let diagram = load(
         r#"{
@@ -631,7 +711,7 @@ fn multiple_modifiers_sum_deterministically_at_public_run_surface() {
 
 #[test]
 fn node_modifier_public_run_bypasses_target_capacity() {
-    let diagram = load(
+    let positive = load(
         r#"{
           "version": 1,
           "nodes": [
@@ -647,8 +727,27 @@ fn node_modifier_public_run_bypasses_target_capacity() {
     )
     .unwrap();
 
-    let result = run(&diagram, params("quick", 0, 1)).unwrap();
+    let result = run(&positive, params("quick", 0, 1)).unwrap();
     assert_eq!(result.series()["target"], vec![0, 3]);
+
+    let negative = load(
+        r#"{
+          "version": 1,
+          "nodes": [
+            { "id": "src", "type": "source", "activationMode": "automatic" },
+            { "id": "origin", "type": "pool", "resources": { "default": 0 } },
+            { "id": "target", "type": "pool", "showInChart": true, "resources": { "default": 1 }, "capacity": 1 }
+          ],
+          "connections": [
+            { "id": "feed_origin", "kind": "resource", "originId": "src", "targetId": "origin", "label": "1" },
+            { "id": "mod_target", "kind": "state", "originId": "origin", "targetId": "target", "label": "-3" }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let result = run(&negative, params("quick", 0, 1)).unwrap();
+    assert_eq!(result.series()["target"], vec![1, 0]);
 }
 
 #[test]
