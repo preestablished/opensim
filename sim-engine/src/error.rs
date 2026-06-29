@@ -87,6 +87,8 @@ impl From<serde_json::Error> for EngineError {
 
 impl From<sim_expression::LabelError> for EngineError {
     fn from(e: sim_expression::LabelError) -> Self {
+        // Flow is the legacy/default conversion used by resolve_flow_rate.
+        // Condition and modifier callers must map explicitly to preserve label context.
         EngineError::Flow(e)
     }
 }
