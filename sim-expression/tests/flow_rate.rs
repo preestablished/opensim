@@ -203,7 +203,7 @@ fn modifier_like_forms_remain_flow_rate_parse_errors() {
 }
 
 #[test]
-fn existing_flow_rate_forms_remain_valid_while_modifier_forms_are_rejected() {
+fn existing_flow_rate_forms_remain_valid() {
     assert_eq!(eval("D6"), Ok(FlowRate::Fixed(2)));
     assert_eq!(eval("all"), Ok(FlowRate::All));
 }

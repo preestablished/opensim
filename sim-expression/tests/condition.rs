@@ -89,8 +89,8 @@ fn flow_rate_labels_do_not_accept_condition_operators() {
 fn malformed_conditions_are_parse_errors() {
     for label in [
         "", " ", ">", ">=", "==", ">=x", ">>3", "===3", "3 4", "all", "D6", "2..5", "3-6", "+",
-        "-", "+1", "-1", "+1/3", "-2/4", "1/3", "++1", "+1x", "+x%", "+xi", "-0.3", "20%", "*",
-        "!", "café", "12→",
+        "-", "+1", "-1", "+3", "-3", "+1/3", "-2/4", "1/3", "++1", "+1x", "+x%", "+xi", "-0.3",
+        "20%", "*", "!", "café", "12→",
     ] {
         assert!(
             matches!(evaluate_condition(label, 3), Err(LabelError::Parse(_))),

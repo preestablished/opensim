@@ -481,8 +481,8 @@ mod tests {
     #[test]
     fn condition_tokenizer_rejects_deferred_and_flow_rate_forms() {
         for bad in [
-            "D6", "all", "+", "-", "+1", "-1", "+1/3", "-2/4", "1/3", "++1", "+1x", "+x%", "+xi",
-            "-0.3", "20%", "2..5", "3-6", "*", "!", "café", "→",
+            "D6", "all", "+", "-", "+1", "-1", "+3", "-3", "+1/3", "-2/4", "1/3", "++1", "+1x",
+            "+x%", "+xi", "-0.3", "20%", "2..5", "3-6", "*", "!", "café", "→",
         ] {
             assert!(
                 matches!(tokenize_condition(bad), Err(LabelError::Parse(_))),
