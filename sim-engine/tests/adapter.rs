@@ -107,6 +107,32 @@ fn run_adapter(stdin: &str) -> AdapterRun {
     }
 }
 
+fn adapter_input_from_fixture(fixture_json: &str) -> String {
+    let fixture: serde_json::Value = serde_json::from_str(fixture_json).unwrap();
+    serde_json::to_string(&serde_json::json!({
+        "diagram": fixture["diagram"].clone(),
+        "run": fixture["run"].clone()
+    }))
+    .unwrap()
+}
+
+fn assert_fixture_round_trips_through_adapter(fixture_json: &str) {
+    let fixture: serde_json::Value = serde_json::from_str(fixture_json).unwrap();
+    let input = adapter_input_from_fixture(fixture_json);
+    let run = run_adapter(&input);
+
+    assert!(run.success, "expected exit 0, got {:?}", run.exit_code);
+    assert!(
+        run.stderr.is_empty(),
+        "success must not write diagnostics, got: {:?}",
+        run.stderr
+    );
+
+    let value: serde_json::Value =
+        serde_json::from_str(&run.stdout).expect("stdout must be valid JSON");
+    assert_eq!(value, fixture["expect"]);
+}
+
 #[test]
 fn golden_round_trip_exits_zero_with_exact_series() {
     let run = run_adapter(GOLDEN_INPUT);
@@ -127,6 +153,24 @@ fn golden_round_trip_exits_zero_with_exact_series() {
         .expect("series object");
     let keys: Vec<&String> = series.keys().collect();
     assert_eq!(keys, vec!["pool"], "series must key only the charted pool");
+}
+
+#[test]
+fn engine_of_growth_fixture_round_trips() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/engine-of-growth.json");
+    assert_fixture_round_trips_through_adapter(FIXTURE);
+}
+
+#[test]
+fn node_modifier_fractional_fixture_round_trips() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/node-modifier-fractional.json");
+    assert_fixture_round_trips_through_adapter(FIXTURE);
+}
+
+#[test]
+fn node_modifier_integer_fixture_round_trips() {
+    const FIXTURE: &str = include_str!("../../sim-spec/fixtures/node-modifier-integer.json");
+    assert_fixture_round_trips_through_adapter(FIXTURE);
 }
 
 #[test]

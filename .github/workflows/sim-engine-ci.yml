@@ -7,8 +7,8 @@
 # - `cargo build --locked` / `cargo test` failing (engine unit tests + the
 #   adapter subprocess round-trip tests);
 # - `cargo fmt --check` or `cargo clippy -D warnings` failing;
-# - the `conform` step failing — the engine's computed series for the tap &
-#   bucket fixture disagreeing with the fixture's expected series (a real
+# - the `conform` step failing — the engine's computed series for any shared
+#   sim-spec fixture disagreeing with that fixture's expected series (a real
 #   conformance break).
 # Configure this workflow as a required status check on the protected branch to
 # enforce the block.
@@ -39,6 +39,15 @@ on:
       # Re-run on a sim-spec schema change so the vendored-copy drift guard
       # below catches drift introduced from either side.
       - "sim-spec/schema/diagram.schema.json"
+      # Re-run when shared fixtures covered by the conformance gate change.
+      - "sim-spec/fixtures/tap-and-bucket.json"
+      - "sim-spec/fixtures/bathtub-growth.json"
+      - "sim-spec/fixtures/bathtub-equilibrium.json"
+      - "sim-spec/fixtures/bathtub-saturation.json"
+      - "sim-spec/fixtures/bathtub-drain-all.json"
+      - "sim-spec/fixtures/engine-of-growth.json"
+      - "sim-spec/fixtures/node-modifier-fractional.json"
+      - "sim-spec/fixtures/node-modifier-integer.json"
   pull_request:
     paths:
       - "sim-engine/**"
@@ -46,6 +55,15 @@ on:
       # Re-run on a sim-spec schema change so the vendored-copy drift guard
       # below catches drift introduced from either side.
       - "sim-spec/schema/diagram.schema.json"
+      # Re-run when shared fixtures covered by the conformance gate change.
+      - "sim-spec/fixtures/tap-and-bucket.json"
+      - "sim-spec/fixtures/bathtub-growth.json"
+      - "sim-spec/fixtures/bathtub-equilibrium.json"
+      - "sim-spec/fixtures/bathtub-saturation.json"
+      - "sim-spec/fixtures/bathtub-drain-all.json"
+      - "sim-spec/fixtures/engine-of-growth.json"
+      - "sim-spec/fixtures/node-modifier-fractional.json"
+      - "sim-spec/fixtures/node-modifier-integer.json"
 
 permissions:
   contents: read
@@ -115,4 +133,7 @@ jobs:
             sim-spec/fixtures/bathtub-equilibrium.json \
             sim-spec/fixtures/bathtub-saturation.json \
             sim-spec/fixtures/bathtub-drain-all.json \
+            sim-spec/fixtures/engine-of-growth.json \
+            sim-spec/fixtures/node-modifier-fractional.json \
+            sim-spec/fixtures/node-modifier-integer.json \
             --engine "$ENGINE"
