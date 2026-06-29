@@ -12,11 +12,11 @@
 //!
 //! # Additive growth
 //!
-//! The current AST has fixed, dice, and `all` flow-rate nodes plus an
-//! activator-condition comparison node. Later grammar forms (intervals,
-//! multipliers, percentages, ranges, modifiers, triggers, function calls) are
+//! The current AST has fixed, dice, and `all` flow-rate nodes, an
+//! activator-condition comparison node, and a modifier node. Later grammar forms
+//! (intervals, multipliers, percentages, ranges, triggers, function calls) are
 //! added as *new* `Expr` variants without changing the public evaluation API.
-//! No placeholder variants for those deferred forms exist now.
+//! No placeholder variants for those still-deferred forms exist now.
 
 /// A condition comparison operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +61,16 @@ pub(crate) enum Expr {
         /// The non-negative integer threshold.
         threshold: i64,
     },
+    /// Signed state-connection modifier.
+    ///
+    /// The numerator carries the sign. The denominator is always positive.
+    #[allow(dead_code)]
+    Modifier {
+        /// The signed modifier numerator.
+        numerator: i64,
+        /// The positive modifier denominator.
+        denominator: i64,
+    },
 }
 
 #[cfg(test)]
@@ -85,6 +95,13 @@ mod tests {
             Expr::Condition {
                 op: ConditionOp::Equal,
                 threshold: 13
+            }
+        );
+        assert_ne!(
+            Expr::FixedRate(13),
+            Expr::Modifier {
+                numerator: 13,
+                denominator: 1
             }
         );
         // Debug is available (used in evaluator error context / test failures).
@@ -126,6 +143,34 @@ mod tests {
         assert_eq!(
             format!("{condition:?}"),
             "Condition { op: GreaterOrEqual, threshold: 3 }"
+        );
+    }
+
+    #[test]
+    fn modifier_derives_behave() {
+        let modifier = Expr::Modifier {
+            numerator: -2,
+            denominator: 4,
+        };
+        assert_eq!(modifier, modifier.clone());
+        assert_ne!(
+            modifier,
+            Expr::Modifier {
+                numerator: 2,
+                denominator: 4,
+            }
+        );
+        assert_ne!(
+            modifier,
+            Expr::Modifier {
+                numerator: -2,
+                denominator: 5,
+            }
+        );
+        assert_ne!(modifier, Expr::FixedRate(2));
+        assert_eq!(
+            format!("{modifier:?}"),
+            "Modifier { numerator: -2, denominator: 4 }"
         );
     }
 }
