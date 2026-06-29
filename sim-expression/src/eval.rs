@@ -3,9 +3,8 @@
 //!
 //! This module ties the pipeline together: it parses the [`token`](crate::token)
 //! stream into an [`ast`](crate::ast) node and evaluates that node to a public
-//! result. [`evaluate_flow_rate`] and [`evaluate_condition`] are frozen public
-//! APIs that `sim-engine` links against. [`evaluate_modifier`] is an additive
-//! state-connection modifier entry point.
+//! result. [`evaluate_flow_rate`], [`evaluate_condition`], and
+//! [`evaluate_modifier`] are frozen public APIs that `sim-engine` links against.
 //!
 //! # Flow-rate semantics
 //!
@@ -39,6 +38,8 @@
 //! - Bare `+` and `-` are shorthand for `+1` and `-1`.
 //! - The sign applies to the numerator. The denominator must be positive and is
 //!   represented in [`Modifier::denominator`].
+//! - `sim-expression` only parses and returns the numerator/denominator pair;
+//!   downstream `sim-engine` applies the domain-specific modifier semantics.
 //! - Modifiers are deterministic and read no [`Environment`] and draw no
 //!   [`Rng`].
 //! - Malformed modifier labels return [`LabelError::Parse`]. Numeric magnitudes
@@ -66,7 +67,8 @@
 //! Evaluation is deterministic given the injected [`Environment`] and [`Rng`]
 //! stream. Fixed-integer and `all` forms read neither input and consume no RNG
 //! draws. Dice forms draw from the RNG; bare dice forms also read the
-//! environment's default die.
+//! environment's default die. Conditions are pure functions of `(label, value)`.
+//! Modifiers are pure parses of `label`.
 //!
 use crate::ast::{ConditionOp, Expr};
 use crate::env::Environment;
@@ -166,7 +168,7 @@ pub fn evaluate_condition(label: &str, value: i64) -> Result<bool, LabelError> {
     eval_condition(&expr, value)
 }
 
-/// Evaluate a state-connection modifier `label`.
+/// Parse a state-connection modifier `label`.
 ///
 /// This entry point takes no [`Environment`] and no [`Rng`] because modifier
 /// labels are deterministic. Supported forms are `+`, `-`, `+N`, `-N`, `+N/D`,
@@ -179,10 +181,14 @@ pub fn evaluate_condition(label: &str, value: i64) -> Result<bool, LabelError> {
 /// `i64`. Malformed modifier labels return [`LabelError::Parse`], while
 /// over-range magnitudes return [`LabelError::OutOfRange`].
 ///
+/// `sim-expression` stops at parsing the numerator and denominator. Downstream
+/// `sim-engine` applies the domain-specific modifier semantics to resource
+/// values.
+///
 /// # Examples
 ///
 /// ```
-/// use sim_expression::eval::{evaluate_modifier, Modifier};
+/// use sim_expression::{evaluate_modifier, Modifier};
 ///
 /// assert_eq!(
 ///     evaluate_modifier("+1/3"),
