@@ -481,6 +481,25 @@ mod tests {
     }
 
     #[test]
+    fn modifier_ast_errors_if_evaluated_through_existing_paths() {
+        let modifier = Expr::Modifier {
+            numerator: 1,
+            denominator: 2,
+        };
+        let mut rng = CountingRng { draws: 0 };
+
+        assert!(matches!(
+            eval(&modifier, &TestEnv, &mut rng),
+            Err(LabelError::Parse(_))
+        ));
+        assert!(matches!(
+            eval_condition(&modifier, 0),
+            Err(LabelError::Parse(_))
+        ));
+        assert_eq!(rng.draws, 0);
+    }
+
+    #[test]
     fn malformed_conditions_are_parse_errors() {
         for label in [
             "", "   ", ">", ">=", ">==3", "===3", ">=x", "==", "==3x", "3 4", "all", "D6", "2..5",

@@ -167,7 +167,7 @@ mod tests {
                 denominator: 5,
             }
         );
-        assert_ne!(modifier, Expr::FixedRate(-2));
+        assert_ne!(modifier, Expr::FixedRate(2));
         assert_eq!(
             format!("{modifier:?}"),
             "Modifier { numerator: -2, denominator: 4 }"
