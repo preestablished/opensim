@@ -1,4 +1,4 @@
-//! The discrete time loop and the M1 two-phase synchronous step model.
+//! The discrete time loop and the M1 synchronous step model.
 //!
 //! [`run`] is the library's top-level entry: given a validated [`Diagram`] and
 //! [`RunParams`], it plays the run and returns a [`RunResult`]. It orchestrates
@@ -13,13 +13,21 @@
 //!
 //! - **Step 0** is the initial state: nothing fires; each `showInChart` node's
 //!   baseline value is recorded (a pool's initial `resources["default"]`).
-//! - **Each executed step `t` in `1..=steps`** runs the two-phase cycle:
+//! - **Each executed step `t` in `1..=steps`** runs the synchronous cycle:
 //!   *snapshot* the current node values (reads come from this snapshot), resolve
 //!   eligibility (automatic sources, drains, and converters fire), *stage* each
 //!   source's accepted units onto its target pool and each pull out of its
 //!   origin pool (writes are staged, never observed mid-step), resolve converter
-//!   production, *commit* the staged deltas, then *record* each `showInChart`
-//!   node's committed value.
+//!   production, *commit* the staged deltas, apply post-commit state modifiers,
+//!   then *record* each `showInChart` node's value.
+//!
+//! State modifiers use each origin pool's resource-commit deltaS for the just
+//! finished step. Node modifiers apply directly after resource commit and before
+//! recording/end-condition checks, bypassing inbound capacity rules while still
+//! clamping negative results at zero. Label modifiers update the fixed integer
+//! rate stored for their target resource connection after the current commit, so
+//! their effect has one-step latency. Modifier application itself does not call
+//! `sim-expression` flow-rate evaluation and consumes no PRNG draws.
 //!
 //! A recorded series therefore has exactly `steps + 1` entries (indices
 //! `0..=steps`). All arithmetic is integer.
@@ -73,7 +81,7 @@ pub struct MultiRunParams {
 /// Play a run over a validated diagram, producing its per-charted-node series.
 ///
 /// `diagram` is assumed already validated (e.g. by [`crate::load`]): each
-/// connection is `source -> pool`, `pool -> pool`, or `pool -> drain`.
+/// connection and state endpoint is one of the supported M1 pairs.
 /// Returns [`EngineError::Validation`] if `mode` is not `"quick"`, or
 /// [`EngineError::Flow`] if a flow-rate label cannot be resolved.
 pub fn run(diagram: &Diagram, params: RunParams) -> Result<RunResult, EngineError> {

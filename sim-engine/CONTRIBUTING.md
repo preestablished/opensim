@@ -10,34 +10,39 @@ or a run feature.
 
 1. **Node types grow one at a time, in lockstep with `sim-spec`.** Add a node
    type only when a milestone needs it *and* the `sim-spec` schema can express
-   it. Milestone 1 ships exactly three node types — automatic `source` and
-   `drain` nodes plus a `pool` — and one connection kind (`resource`). Do not
+   it. Milestone 1 now ships automatic `source`, `drain`, and `converter`
+   nodes, `pool` nodes, `endCondition` nodes, resource connections, and state
+   connections for activators and modifiers. Do not
    pre-build node types, connection kinds, capacity logic, colors, or fields that
    the vendored schema (`schema/diagram.schema.json`) does not yet define; the
    schema rejects them and the conformance gate would have nothing to check them
    against.
 
-2. **Label forms grow in lockstep with `sim-expression`.** Flow-rate labels are
-   resolved by *calling* `sim-expression` (see `src/flow.rs`); this crate never
-   parses labels. M1 exercises fixed non-negative-integer labels plus `"all"`
-   for pool-to-drain pulls. A new label form is added to `sim-expression` first
-   (one form at a time, per that crate's `CONTRIBUTING.md`) and consumed here
-   without changing the call site. Do not build label handling the evaluator
-   does not yet support.
+2. **Label forms grow in lockstep with `sim-expression`.** Flow-rate,
+   condition, and modifier expression semantics are resolved by *calling*
+   `sim-expression` (see `src/flow.rs`, `src/condition.rs`, and
+   `src/modifier.rs`). This crate may still perform endpoint-specific syntactic
+   checks around those labels. M1 exercises fixed non-negative-integer, `"all"`,
+   dice, condition, and signed modifier labels. Label modifiers are
+   intentionally narrower than node modifiers: they may target only
+   fixed-integer resource labels and must themselves be integer modifiers. A new
+   label form is added to `sim-expression` first (one form at a time, per that
+   crate's `CONTRIBUTING.md`) and consumed here without changing the call site.
+   Do not build label handling the evaluator does not yet support.
 
 3. **No speculative scaffolding.** Until a feature is implemented, it is absent,
    not half-wired. Module stubs exist so each milestone bead edits its own file,
    but a stub stays empty until its bead lands.
 
 4. **Determinism is a hard contract.** A run is fully reproducible from its
-   seed. M1 has **no randomness**, so output is identical for any `run.seed`.
-   When randomness-bearing label forms arrive, they must draw only from the
-   injected `Rng` and honor `sim-expression`'s fixed seeded-PRNG draw order, so
-   the stream is identical across conforming engines. All M1 math is integer.
+   seed. Dice labels draw only from the injected `Rng` and honor
+   `sim-expression`'s fixed seeded-PRNG draw order, so the stream is identical
+   across conforming engines. Modifier application does not consume PRNG draws.
+   All M1 state math is integer.
 
 5. **Conformance is the merge gate.** Every change must keep the `sim-spec`
-   conformance suite green (see *Quality gates*). The tap & bucket and bathtub
-   fixtures are the M1 goldens; a red `conform` run blocks merge.
+   conformance suite green (see *Quality gates*). CI runs the shared fixture set
+   listed below, including modifier fixtures; a red `conform` run blocks merge.
 
 ## Pinned `sim-expression` dependency and its frozen API
 
@@ -66,22 +71,25 @@ stdin {diagram, run}                                         stdout {series}
   sim-engine-adapter (src/bin/adapter.rs, thin JSON-in/JSON-out)   │
         │  load_value(diagram)            run(&diagram, params) ───┘
         ▼                                          ▲
-  model + validate ──▶ Diagram            engine two-phase step loop
-  (schema + serde +                       (snapshot → stage → commit → record)
+  model + validate ──▶ Diagram            engine synchronous step loop
+  (schema + serde +                       (snapshot → stage → commit → modifier → record)
    unique-id + endpoints)                        │ calls
                                           flow (sim-expression) · nodes · rng/env
                                                  │
                                           result: RunResult { series[nodeId][step] }
 ```
 
-- **Library engine.** A discrete time loop running the M1 two-phase synchronous
+- **Library engine.** A discrete time loop running the M1 synchronous
   step model (`src/engine.rs`). **Step 0** records each charted node's baseline
   with no firing; **each executed step `t` in `1..=N`** snapshots current values
-  (reads), stages each automatic source's emitted units onto its target pool and
-  each drain pull out of its source pool (writes are staged, never observed
-  mid-step), commits, then records. A recorded series has exactly **`N + 1`**
-  entries (the step-index convention, `sim-spec/docs/contract-m1.md` §1). State
-  is per-node (`src/nodes.rs`), kept separate from the loop.
+  (reads), stages resource movements and converter production (writes are
+  staged, never observed mid-step), commits resource deltas, applies
+  post-commit state modifiers, then records and checks end conditions. Node
+  modifiers apply before recording and bypass capacity while still clamping at
+  zero; label modifiers update fixed integer resource rates for the next step.
+  A recorded series has exactly **`N + 1`** entries (the step-index convention,
+  `sim-spec/docs/contract-m1.md` §1). State is per-node (`src/nodes.rs`), kept
+  separate from the loop.
 - **Result shape.** `RunResult` serializes to `{"series": {"<nodeId>": [..]}}`,
   keyed by exactly the `showInChart` nodes (`src/result.rs`).
 - **Thin adapter.** `sim-engine-adapter` reads the `{diagram, run}` envelope on
@@ -123,5 +131,8 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked   # broken doc links fai
 #     sim-spec/fixtures/bathtub-equilibrium.json \
 #     sim-spec/fixtures/bathtub-saturation.json \
 #     sim-spec/fixtures/bathtub-drain-all.json \
+#     sim-spec/fixtures/engine-of-growth.json \
+#     sim-spec/fixtures/node-modifier-fractional.json \
+#     sim-spec/fixtures/node-modifier-integer.json \
 #     --engine <abs path to sim-engine/target/debug/sim-engine-adapter>
 ```

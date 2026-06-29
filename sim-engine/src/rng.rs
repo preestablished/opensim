@@ -1,11 +1,10 @@
 //! The run's deterministic, seeded pseudo-random number generator.
 //!
 //! [`SeededRng`] implements the frozen [`sim_expression::Rng`] trait
-//! (`next_u64`). M1's fixed-integer and `"all"` label forms draw no randomness,
-//! so this generator is never consumed by the current label grammar — it is
-//! scaffolded now so randomness-bearing label forms in later milestones slot in
-//! without an API change, and so the "single seedable PRNG per run, reset at the
-//! start of each run" determinism rule has a concrete home.
+//! (`next_u64`). Dice flow-rate labels consume this generator in deterministic
+//! connection order; fixed-integer, `"all"`, condition, and modifier labels do
+//! not draw randomness. The "single seedable PRNG per run, reset at the start of
+//! each run" determinism rule has a concrete home here.
 //!
 //! Seeding is the implementor's responsibility (the trait pins neither an
 //! algorithm nor a seed width). The generator is **SplitMix64**: a small,

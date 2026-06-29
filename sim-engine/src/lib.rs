@@ -1,15 +1,16 @@
 //! # sim-engine
 //!
 //! The deterministic headless simulation core for the node-based resource-economy
-//! platform. Milestone 1 makes the *tap and bucket* fixture pass: a discrete
-//! time loop running a synchronous two-phase (snapshot → commit) step model over
-//! a tiny node set (a `pool` and an automatic `source`) connected by integer-rate
-//! `resource` connections whose flow-rate labels are resolved by calling the
-//! [`sim_expression`] crate.
+//! platform. Milestone 1 now covers the shared sim-spec fixture surface: a
+//! discrete time loop running a synchronous snapshot/stage/commit step
+//! model over `source`, `pool`, `drain`, `converter`, and `endCondition` nodes
+//! with resource connections, activators, dice/fixed/`all` flow-rate labels, and
+//! state modifiers.
 //!
 //! The M1 step pipeline is: snapshot → eligibility → flow resolve + stage →
-//! commit → record → step-limit check. (The register/trigger/modifier phases are
-//! out of M1 scope.)
+//! commit → post-commit modifiers → record/end-condition check → step-limit
+//! check. Node modifiers apply directly to committed pool state before recording;
+//! label modifiers update fixed integer resource rates used by the next step.
 //!
 //! This file declares every module up front so module *bodies* are filled in by
 //! their own milestone beads with minimal contention. `lib.rs` is the one

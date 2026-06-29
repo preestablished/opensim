@@ -343,13 +343,14 @@ pub fn load(json: &str) -> Result<Diagram, EngineError> {
 ///    property).
 /// 2. **Typed deserialization** into [`Diagram`] (a second, independent guard).
 /// 3. **Referential** rules JSON Schema cannot express: node ids and connection
-///    ids are each unique, every connection is either `source -> pool`,
-///    `pool -> pool`, `pool -> drain`, `pool -> converter`, or
-///    `converter -> pool`, `"all"` is valid only on non-converter pulls, each
-///    pool has at most one outbound pull connection, each converter has exactly
-///    one inbound and one outbound resource connection, capacity pools start at
-///    or below capacity, and capacity pools have at most one inbound resource
-///    connection.
+///    ids are each unique; resource, activator, node-modifier, and
+///    label-modifier endpoint pairs are supported; `"all"` is valid only on
+///    non-converter pulls; each pool has at most one outbound pull connection;
+///    each converter has exactly one inbound and one outbound resource
+///    connection; capacity pools start at or below capacity and have at most one
+///    inbound resource connection; modifier diagrams require node/connection id
+///    disjointness; modifier chaining is rejected; and label modifiers may
+///    target only fixed-integer resource labels with integer modifier labels.
 pub fn load_value(value: serde_json::Value) -> Result<Diagram, EngineError> {
     // Layer 1: JSON Schema validation (the primary structural gate).
     validate::validate_schema(&value)?;
