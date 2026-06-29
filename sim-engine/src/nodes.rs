@@ -288,6 +288,19 @@ impl PoolState {
         self.staged_inbound = 0;
         self.staged_outbound = 0;
     }
+
+    /// Apply a signed node-modifier delta after resource commit.
+    ///
+    /// This updates the held count directly: negative results clamp at zero, while
+    /// positive deltas bypass capacity/overflow staging because node modifiers are
+    /// not resource deliveries.
+    pub fn apply_modifier_delta(&mut self, delta: i64) {
+        if delta >= 0 {
+            self.default = self.default.saturating_add(delta as u64);
+        } else {
+            self.default = self.default.saturating_sub(delta.unsigned_abs());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -503,5 +516,47 @@ mod tests {
         pool.stage_inbound(5);
         pool.commit();
         assert_eq!(pool.value(), 3);
+    }
+
+    #[test]
+    fn modifier_delta_positive_updates_held_count_directly() {
+        let mut pool = PoolState::new(2, None, None);
+        pool.apply_modifier_delta(3);
+        assert_eq!(pool.value(), 5);
+    }
+
+    #[test]
+    fn modifier_delta_negative_clamps_at_zero() {
+        let mut pool = PoolState::new(2, None, None);
+        pool.apply_modifier_delta(-5);
+        assert_eq!(pool.value(), 0);
+    }
+
+    #[test]
+    fn modifier_delta_zero_is_noop() {
+        let mut pool = PoolState::new(2, None, None);
+        pool.apply_modifier_delta(0);
+        assert_eq!(pool.value(), 2);
+    }
+
+    #[test]
+    fn modifier_delta_positive_bypasses_capacity() {
+        let mut pool = PoolState::new(2, Some(3), None);
+        pool.apply_modifier_delta(5);
+        assert_eq!(pool.value(), 7);
+    }
+
+    #[test]
+    fn modifier_delta_does_not_interfere_with_staged_commit_clearing() {
+        let mut pool = PoolState::new(4, None, None);
+        pool.stage_inbound(3);
+        pool.stage_outbound(1);
+        pool.commit();
+        assert_eq!(pool.value(), 6);
+
+        pool.apply_modifier_delta(2);
+        assert_eq!(pool.value(), 8);
+        pool.commit();
+        assert_eq!(pool.value(), 8);
     }
 }
