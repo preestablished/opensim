@@ -38,8 +38,9 @@ one signed modifier:
 - `+N` and `-N` parse as signed integer modifiers with denominator `1`.
 - `+N/D` and `-N/D` parse as signed fractional modifiers.
 
-`N` may be zero and has no leading zeros unless it is exactly `0`.
-`D` must be positive and has no leading zeros. Internal whitespace is rejected.
+`N` and `D` are ASCII decimal digit runs. `N` may be zero and has no
+leading zeros unless it is exactly `0`. `D` must be positive and has no leading
+zeros. Internal whitespace is rejected.
 
 Examples:
 
@@ -60,6 +61,9 @@ assert_eq!(
 );
 ```
 
+Fractional modifiers are returned exactly as parsed; `sim-expression` does not
+reduce or normalize numerator/denominator pairs.
+
 ## Error Boundaries
 
 Malformed labels return `Err(LabelError::Parse(_))`. These include:
@@ -76,9 +80,13 @@ Malformed labels return `Err(LabelError::Parse(_))`. These include:
 Numerically well-formed magnitudes outside the supported range return
 `Err(LabelError::OutOfRange(_))`:
 
+The supported numerator range is `i64::MIN..=i64::MAX`. The supported
+denominator range is `1..=i64::MAX`.
+
 - `+9223372036854775807` is accepted as `i64::MAX`.
 - `-9223372036854775808` is accepted as `i64::MIN`.
 - `+9223372036854775808` returns `OutOfRange`.
+- `-9223372036854775809` returns `OutOfRange`.
 - `+1/9223372036854775807` is accepted with denominator `i64::MAX`.
 - `+1/9223372036854775808` returns `OutOfRange`.
 
@@ -98,7 +106,7 @@ In particular, `sim-expression` does not define or implement:
 - Latency or tick-order semantics.
 - Pool, connection, source, drain, or activation semantics.
 
-Those behaviors belong in `sim-engine`, at the call site that has access to
+Those behaviors belong in `sim-engine`, in the layer that has access to
 connection endpoints, node state, pools, activation context, timing, and any
 rounding policy.
 
