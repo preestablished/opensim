@@ -39,6 +39,16 @@ fn assert_schema_rejected(json: &str) {
     }
 }
 
+fn assert_validation_contains(json: &str, expected: &str) {
+    match assert_rejected(json) {
+        EngineError::Validation(v) => assert!(
+            v.iter().any(|m| m.contains(expected)),
+            "expected {expected:?}, got: {v:?}"
+        ),
+        other => panic!("expected a validation error, got: {other}"),
+    }
+}
+
 fn load_fixture_diagram(fixture_json: &str) -> sim_engine::Diagram {
     let fixture = serde_json::from_str::<serde_json::Value>(fixture_json).unwrap();
     load_value(fixture["diagram"].clone()).expect("fixture diagram loads")
@@ -343,6 +353,26 @@ fn loads_modifier_fixture_diagrams() {
 }
 
 #[test]
+fn loads_node_and_integer_label_modifiers() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "a", "type": "pool", "resources": { "default": 0 } },
+        { "id": "b", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "feed_a", "kind": "resource", "originId": "src", "targetId": "a", "label": "1" },
+        { "id": "feed_b", "kind": "resource", "originId": "src", "targetId": "b", "label": "2" },
+        { "id": "node_mod", "kind": "state", "originId": "a", "targetId": "b", "label": "-1/2" },
+        { "id": "label_mod", "kind": "state", "originId": "a", "targetId": "feed_a", "label": "+3" }
+      ]
+    }"#;
+
+    load(diagram).expect("node and integer label modifiers load");
+}
+
+#[test]
 fn rejects_fractional_label_modifier() {
     let diagram = r#"{
       "version": 1,
@@ -385,6 +415,182 @@ fn rejects_label_modifier_targeting_non_fixed_resource_label() {
         ),
         other => panic!("expected a validation error, got: {other}"),
     }
+}
+
+#[test]
+fn rejects_modifier_label_targeting_condition_nodes() {
+    for (target_node, node_json) in [
+        (
+            "src",
+            r#"{ "id": "src", "type": "source", "activationMode": "automatic" }"#,
+        ),
+        (
+            "drain",
+            r#"{ "id": "drain", "type": "drain", "activationMode": "automatic" }"#,
+        ),
+        ("ec", r#"{ "id": "ec", "type": "endCondition" }"#),
+    ] {
+        let diagram = format!(
+            r#"{{
+              "version": 1,
+              "nodes": [
+                {{ "id": "pool", "type": "pool", "resources": {{ "default": 0 }} }},
+                {node_json}
+              ],
+              "connections": [
+                {{ "id": "bad", "kind": "state", "originId": "pool", "targetId": "{target_node}", "label": "+1" }}
+              ]
+            }}"#
+        );
+        assert_validation_contains(&diagram, "condition label");
+    }
+}
+
+#[test]
+fn rejects_modifier_targeting_converter_or_missing_resource_connection() {
+    let converter_target = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "conv", "type": "converter", "activationMode": "automatic" }
+      ],
+      "connections": [
+        { "id": "bad", "kind": "state", "originId": "pool", "targetId": "conv", "label": "+1" }
+      ]
+    }"#;
+    assert_validation_contains(converter_target, "state endpoint pair");
+
+    let missing_target = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "bad", "kind": "state", "originId": "pool", "targetId": "missing", "label": "+1" }
+      ]
+    }"#;
+    assert_validation_contains(missing_target, "references no node or resource connection");
+}
+
+#[test]
+fn rejects_modifier_targeting_non_resource_connection() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "gate", "kind": "state", "originId": "pool", "targetId": "src", "label": ">=1" },
+        { "id": "bad", "kind": "state", "originId": "pool", "targetId": "gate", "label": "+1" }
+      ]
+    }"#;
+
+    assert_validation_contains(diagram, "references no node or resource connection");
+}
+
+#[test]
+fn rejects_label_modifier_targeting_all_or_dice_resource_labels() {
+    for (target_label, default_die) in [("all", ""), ("D", r#""defaultDie": 6,"#), ("D6", "")] {
+        let diagram = format!(
+            r#"{{
+              "version": 1,
+              {default_die}
+              "nodes": [
+                {{ "id": "src", "type": "source", "activationMode": "automatic" }},
+                {{ "id": "pool", "type": "pool", "resources": {{ "default": 0 }} }},
+                {{ "id": "drain", "type": "drain", "activationMode": "automatic" }}
+              ],
+              "connections": [
+                {{ "id": "target", "kind": "resource", "originId": "pool", "targetId": "drain", "label": "{target_label}" }},
+                {{ "id": "bad", "kind": "state", "originId": "pool", "targetId": "target", "label": "+1" }}
+              ]
+            }}"#
+        );
+        assert_validation_contains(&diagram, "fixed integer resource label");
+    }
+}
+
+#[test]
+fn rejects_non_pool_modifier_origin() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "bad", "kind": "state", "originId": "src", "targetId": "pool", "label": "+1" }
+      ]
+    }"#;
+
+    assert_validation_contains(diagram, "origin must be a pool");
+}
+
+#[test]
+fn rejects_condition_label_targeting_modifier_endpoints() {
+    let pool_target = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "other_pool", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "bad", "kind": "state", "originId": "pool", "targetId": "other_pool", "label": ">=1" }
+      ]
+    }"#;
+    assert_validation_contains(pool_target, "modifier label");
+
+    let connection_target = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "target", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" },
+        { "id": "bad", "kind": "state", "originId": "pool", "targetId": "target", "label": ">=1" }
+      ]
+    }"#;
+    assert_validation_contains(connection_target, "modifier label");
+}
+
+#[test]
+fn rejects_unrelated_cross_kind_id_collision_in_modifier_diagram() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "other_pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "shadowed", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "feed", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" },
+        { "id": "shadowed", "kind": "resource", "originId": "src", "targetId": "other_pool", "label": "1" },
+        { "id": "mod", "kind": "state", "originId": "pool", "targetId": "other_pool", "label": "+1" }
+      ]
+    }"#;
+
+    assert_validation_contains(diagram, "ambiguous id 'shadowed'");
+}
+
+#[test]
+fn rejects_ambiguous_modifier_target_id() {
+    let diagram = r#"{
+      "version": 1,
+      "nodes": [
+        { "id": "src", "type": "source", "activationMode": "automatic" },
+        { "id": "pool", "type": "pool", "resources": { "default": 0 } },
+        { "id": "target", "type": "pool", "resources": { "default": 0 } }
+      ],
+      "connections": [
+        { "id": "target", "kind": "resource", "originId": "src", "targetId": "pool", "label": "1" },
+        { "id": "bad", "kind": "state", "originId": "pool", "targetId": "target", "label": "+1" }
+      ]
+    }"#;
+
+    assert_validation_contains(diagram, "ambiguous");
 }
 
 #[test]
