@@ -1,10 +1,11 @@
-//! The evaluator and the public [`evaluate_flow_rate`] /
-//! [`evaluate_condition`] entry points.
+//! The evaluator and the public [`evaluate_flow_rate`],
+//! [`evaluate_condition`], and [`evaluate_modifier`] entry points.
 //!
 //! This module ties the pipeline together: it parses the [`token`](crate::token)
 //! stream into an [`ast`](crate::ast) node and evaluates that node to a public
 //! result. [`evaluate_flow_rate`] and [`evaluate_condition`] are frozen public
-//! APIs that `sim-engine` links against.
+//! APIs that `sim-engine` links against. [`evaluate_modifier`] is an additive
+//! state-connection modifier entry point.
 //!
 //! # Flow-rate semantics
 //!
@@ -30,6 +31,18 @@
 //!   [`Rng`].
 //! - Ranges and richer expression forms are not part of this entry point yet and
 //!   return [`LabelError::Parse`].
+//!
+//! # Modifier semantics
+//!
+//! - A modifier label is a signed integer or fraction: `+`, `-`, `+N`, `-N`,
+//!   `+N/D`, or `-N/D`.
+//! - Bare `+` and `-` are shorthand for `+1` and `-1`.
+//! - The sign applies to the numerator. The denominator must be positive and is
+//!   represented in [`Modifier::denominator`].
+//! - Modifiers are deterministic and read no [`Environment`] and draw no
+//!   [`Rng`].
+//! - Malformed modifier labels return [`LabelError::Parse`]. Numeric magnitudes
+//!   outside the supported range return [`LabelError::OutOfRange`].
 //!
 //! ## Which error variants are reachable now
 //!
@@ -59,7 +72,7 @@ use crate::ast::{ConditionOp, Expr};
 use crate::env::Environment;
 use crate::error::LabelError;
 use crate::rng::Rng;
-use crate::token::{tokenize, tokenize_condition, Token};
+use crate::token::{tokenize, tokenize_condition, tokenize_modifier, Token};
 
 /// A classified resource flow-rate label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +82,18 @@ pub enum FlowRate {
     Fixed(i64),
     /// Saturate to all resources available at the engine call site.
     All,
+}
+
+/// A classified state-connection modifier label.
+///
+/// The numerator carries the sign. The denominator invariant is
+/// `denominator >= 1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Modifier {
+    /// The signed modifier numerator.
+    pub numerator: i64,
+    /// The positive modifier denominator.
+    pub denominator: i64,
 }
 
 /// Evaluate a connection `label` into its flow rate.
@@ -141,6 +166,39 @@ pub fn evaluate_condition(label: &str, value: i64) -> Result<bool, LabelError> {
     eval_condition(&expr, value)
 }
 
+/// Evaluate a state-connection modifier `label`.
+///
+/// This entry point takes no [`Environment`] and no [`Rng`] because modifier
+/// labels are deterministic. Supported forms are `+`, `-`, `+N`, `-N`, `+N/D`,
+/// and `-N/D`. Bare signs map to `+1/1` and `-1/1`; integer modifiers use
+/// denominator `1`; fractional modifiers keep the supplied positive
+/// denominator.
+///
+/// `N` may be zero, so `-0` evaluates to `0/1`. Numerators must fit in `i64`,
+/// including `-9223372036854775808`; denominators must be positive and fit in
+/// `i64`. Malformed modifier labels return [`LabelError::Parse`], while
+/// over-range magnitudes return [`LabelError::OutOfRange`].
+///
+/// # Examples
+///
+/// ```
+/// use sim_expression::eval::{evaluate_modifier, Modifier};
+///
+/// assert_eq!(
+///     evaluate_modifier("+1/3"),
+///     Ok(Modifier { numerator: 1, denominator: 3 })
+/// );
+/// assert_eq!(
+///     evaluate_modifier("-"),
+///     Ok(Modifier { numerator: -1, denominator: 1 })
+/// );
+/// ```
+pub fn evaluate_modifier(label: &str) -> Result<Modifier, LabelError> {
+    let tokens = tokenize_modifier(label)?;
+    let expr = parse_modifier(&tokens)?;
+    eval_modifier(&expr)
+}
+
 /// Parse a token slice into the flow-rate AST.
 ///
 /// An empty slice (absent/empty/whitespace-only label) yields the default rate.
@@ -200,6 +258,26 @@ fn parse_condition(tokens: &[Token]) -> Result<Expr, LabelError> {
         })
 }
 
+/// Parse a token slice into the modifier AST.
+///
+/// Exactly one modifier token yields that modifier form. Every other token shape
+/// is malformed in modifier context.
+fn parse_modifier(tokens: &[Token]) -> Result<Expr, LabelError> {
+    match tokens {
+        [Token::Modifier {
+            numerator,
+            denominator,
+        }] => Ok(Expr::Modifier {
+            numerator: *numerator,
+            denominator: *denominator,
+        }),
+        _ => Err(LabelError::Parse(format!(
+            "expected a single modifier form, found {} tokens",
+            tokens.len()
+        ))),
+    }
+}
+
 /// Evaluate an AST node to its flow rate.
 fn eval(expr: &Expr, env: &impl Environment, rng: &mut impl Rng) -> Result<FlowRate, LabelError> {
     match *expr {
@@ -246,6 +324,30 @@ fn eval_condition(expr: &Expr, value: i64) -> Result<bool, LabelError> {
         ConditionOp::LessOrEqual => value <= threshold,
         ConditionOp::GreaterThan => value > threshold,
         ConditionOp::LessThan => value < threshold,
+    })
+}
+
+/// Evaluate an AST node to its modifier result.
+fn eval_modifier(expr: &Expr) -> Result<Modifier, LabelError> {
+    let Expr::Modifier {
+        numerator,
+        denominator,
+    } = *expr
+    else {
+        return Err(LabelError::Parse(
+            "non-modifier expression cannot be evaluated as a modifier".to_string(),
+        ));
+    };
+
+    if denominator < 1 {
+        return Err(LabelError::OutOfRange(
+            "modifier denominator must be at least 1".to_string(),
+        ));
+    }
+
+    Ok(Modifier {
+        numerator,
+        denominator,
     })
 }
 
@@ -468,6 +570,215 @@ mod tests {
         assert_eq!(eval_label("3"), Ok(FlowRate::Fixed(3)));
         assert_eq!(evaluate_condition("3", 3), Ok(true));
         assert_eq!(evaluate_condition("3", 4), Ok(false));
+    }
+
+    #[test]
+    fn modifier_signs_integers_and_fractions_evaluate() {
+        for (label, expected) in [
+            (
+                "+",
+                Modifier {
+                    numerator: 1,
+                    denominator: 1,
+                },
+            ),
+            (
+                "-",
+                Modifier {
+                    numerator: -1,
+                    denominator: 1,
+                },
+            ),
+            (
+                "+0",
+                Modifier {
+                    numerator: 0,
+                    denominator: 1,
+                },
+            ),
+            (
+                "-0",
+                Modifier {
+                    numerator: 0,
+                    denominator: 1,
+                },
+            ),
+            (
+                "+12",
+                Modifier {
+                    numerator: 12,
+                    denominator: 1,
+                },
+            ),
+            (
+                "-12",
+                Modifier {
+                    numerator: -12,
+                    denominator: 1,
+                },
+            ),
+            (
+                "+1/3",
+                Modifier {
+                    numerator: 1,
+                    denominator: 3,
+                },
+            ),
+            (
+                "-2/4",
+                Modifier {
+                    numerator: -2,
+                    denominator: 4,
+                },
+            ),
+            (
+                "-0/7",
+                Modifier {
+                    numerator: 0,
+                    denominator: 7,
+                },
+            ),
+        ] {
+            assert_eq!(
+                evaluate_modifier(label),
+                Ok(expected),
+                "modifier mismatch for {label:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn modifier_trims_surrounding_whitespace_only() {
+        assert_eq!(
+            evaluate_modifier(" \t+1/3\n "),
+            Ok(Modifier {
+                numerator: 1,
+                denominator: 3
+            })
+        );
+
+        for label in ["+ 1", "+1 /3", "+1/ 3"] {
+            assert!(
+                matches!(evaluate_modifier(label), Err(LabelError::Parse(_))),
+                "expected modifier Parse error for {label:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn modifier_numeric_boundaries_flow_through_public_api() {
+        assert_eq!(
+            evaluate_modifier("+9223372036854775807"),
+            Ok(Modifier {
+                numerator: i64::MAX,
+                denominator: 1
+            })
+        );
+        assert_eq!(
+            evaluate_modifier("-9223372036854775808"),
+            Ok(Modifier {
+                numerator: i64::MIN,
+                denominator: 1
+            })
+        );
+        assert_eq!(
+            evaluate_modifier("+1/9223372036854775807"),
+            Ok(Modifier {
+                numerator: 1,
+                denominator: i64::MAX
+            })
+        );
+
+        for label in [
+            "+9223372036854775808",
+            "-9223372036854775809",
+            "+1/9223372036854775808",
+        ] {
+            assert!(
+                matches!(evaluate_modifier(label), Err(LabelError::OutOfRange(_))),
+                "expected modifier OutOfRange error for {label:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_and_deferred_modifier_forms_are_parse_errors() {
+        for label in [
+            "",
+            " ",
+            "1",
+            "1/3",
+            "++1",
+            "+1x",
+            "+x%",
+            "+xi",
+            "-0.3",
+            ">=3",
+            "D6",
+            "all",
+            "+007",
+            "+1/03",
+            "+/3",
+            "+1/",
+            "+1/0",
+            "-1/0",
+            "+1/2/3",
+            "+20%",
+            "+1|3",
+            "+9223372036854775808/",
+            "+9223372036854775808/0",
+            "+9223372036854775808/03",
+            "+9223372036854775808/3x",
+        ] {
+            assert!(
+                matches!(evaluate_modifier(label), Err(LabelError::Parse(_))),
+                "expected modifier Parse error for {label:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn modifier_parser_and_evaluator_use_modifier_ast() {
+        let expr = parse_modifier(&[Token::Modifier {
+            numerator: -2,
+            denominator: 4,
+        }])
+        .expect("modifier token parses");
+
+        assert_eq!(
+            expr,
+            Expr::Modifier {
+                numerator: -2,
+                denominator: 4
+            }
+        );
+        assert_eq!(
+            eval_modifier(&expr),
+            Ok(Modifier {
+                numerator: -2,
+                denominator: 4
+            })
+        );
+    }
+
+    #[test]
+    fn modifier_parser_and_evaluator_reject_wrong_shapes() {
+        assert!(matches!(parse_modifier(&[]), Err(LabelError::Parse(_))));
+        assert!(matches!(
+            parse_modifier(&[Token::Integer(1)]),
+            Err(LabelError::Parse(_))
+        ));
+        assert!(matches!(
+            eval_modifier(&Expr::FixedRate(1)),
+            Err(LabelError::Parse(_))
+        ));
+        assert!(matches!(
+            eval_modifier(&Expr::Modifier {
+                numerator: 1,
+                denominator: 0,
+            }),
+            Err(LabelError::OutOfRange(_))
+        ));
     }
 
     #[test]
