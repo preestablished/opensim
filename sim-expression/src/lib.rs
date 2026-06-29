@@ -60,6 +60,10 @@
 //! therefore valid in both contexts but has context-specific meaning:
 //! [`FlowRate::Fixed(N)`](FlowRate::Fixed) for flow rates and `value == N` for
 //! conditions.
+//! Source and drain activators use this same condition entry point. The engine
+//! supplies the controlling pool's start-of-step integer value and owns endpoint
+//! behavior such as target inhibition and conjunction across multiple
+//! activators; this crate only returns the boolean condition result.
 //!
 //! The crate also implements state-connection modifier labels via
 //! [`evaluate_modifier`]: `+`, `-`, `+N`, `-N`, `+N/D`, and `-N/D`. Evaluation

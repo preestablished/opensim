@@ -26,6 +26,9 @@
 //! - A bare integer `N` is equality (`==N`) in activator/gate-trigger context.
 //! - The left-hand side is implicit: callers pass the origin node's current
 //!   integer value as the `value` argument to [`evaluate_condition`].
+//! - Source and drain activation use the same label semantics; target type,
+//!   inhibition, and conjunction across multiple activators are downstream
+//!   engine behavior.
 //! - Conditions are deterministic and read no [`Environment`] and draw no
 //!   [`Rng`].
 //! - Ranges and richer expression forms are not part of this entry point yet and

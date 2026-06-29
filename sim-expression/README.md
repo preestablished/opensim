@@ -19,7 +19,10 @@ form. An absent, empty, or whitespace-only label evaluates to the default rate
 
 The crate also implements activator condition labels: `==N`, `!=N`, `>=N`,
 `<=N`, `>N`, `<N`, `=N`, and a bare `N` interpreted as equality in condition
-context.
+context. Source and drain activators consume the same condition labels: the
+engine supplies the controlling pool's start-of-step integer value and owns
+endpoint behavior such as target inhibition and conjunction across multiple
+activators.
 
 The crate also implements state-connection modifier labels: `+`, `-`, `+N`,
 `-N`, `+N/D`, and `-N/D`. These parse to a signed numerator and positive
@@ -183,6 +186,12 @@ Land this `sim-expression` contract first. The follow-up `sim-engine` change
 updates `sim-engine` to consume the frozen flow-rate and condition entry points
 at the relevant engine call sites, then applies parsed modifier
 numerator/denominator values where state connections need them.
+
+For source and drain activators, `sim-expression` stops at
+`evaluate_condition(label, pool_value) -> bool`. `sim-engine` resolves state
+connections from pools to source/drain targets, supplies the start-of-step pool
+snapshot value, conjoins multiple activators, and inhibits the target node when
+any activator is false.
 
 ## Building and testing
 
