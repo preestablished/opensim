@@ -1,12 +1,12 @@
 //! The evaluator and the public [`evaluate_flow_rate`],
-//! [`evaluate_condition`], [`evaluate_modifier`], and [`evaluate_trigger`] entry
-//! points.
+//! [`evaluate_condition`], [`evaluate_modifier`], [`evaluate_trigger`], and
+//! [`evaluate_formula`] entry points.
 //!
 //! This module ties the pipeline together: it parses the [`token`](crate::token)
 //! stream into an [`ast`](crate::ast) node and evaluates that node to a public
 //! result. [`evaluate_flow_rate`], [`evaluate_condition`], [`evaluate_modifier`],
-//! and [`evaluate_trigger`] are frozen public APIs that `sim-engine` links
-//! against.
+//! [`evaluate_trigger`], and [`evaluate_formula`] are frozen public APIs that
+//! `sim-engine` links against.
 //!
 //! # Flow-rate semantics
 //!
@@ -59,6 +59,19 @@
 //! - Triggers are deterministic and read no [`Environment`] and draw no [`Rng`].
 //! - Malformed trigger labels return [`LabelError::Parse`].
 //!
+//! # Formula semantics
+//!
+//! - A register formula is one or more `VAR OP INT` terms joined by standalone
+//!   lowercase `and`, for example `a>3 and b==0`.
+//! - `VAR` is a single lowercase ASCII letter. The evaluator reads its value via
+//!   [`Environment::node_value`] using the letter as the node id.
+//! - The variable value is truncated toward zero to `i64` at the comparison
+//!   point, then compared to the integer threshold with the same comparison
+//!   semantics as [`evaluate_condition`].
+//! - The public result is numeric boolean: `1.0` if every term is true, else
+//!   `0.0`.
+//! - Formula evaluation is deterministic and draws no [`Rng`].
+//!
 //! ## Which error variants are reachable now
 //!
 //! The error model defines three variants, but current flow-rate evaluation only
@@ -82,13 +95,16 @@
 //! stream. Fixed-integer and `all` forms read neither input and consume no RNG
 //! draws. Dice forms draw from the RNG; bare dice forms also read the
 //! environment's default die. Conditions are pure functions of `(label, value)`.
-//! Modifiers and triggers are pure parses of `label`.
+//! Modifiers and triggers are pure parses of `label`. Formulas are pure
+//! functions of `(formula, env)`.
 //!
-use crate::ast::{ConditionOp, Expr};
+use crate::ast::{ConditionOp, Expr, FormulaTerm};
 use crate::env::Environment;
 use crate::error::LabelError;
 use crate::rng::Rng;
-use crate::token::{tokenize, tokenize_condition, tokenize_modifier, tokenize_trigger, Token};
+use crate::token::{
+    tokenize, tokenize_condition, tokenize_formula, tokenize_modifier, tokenize_trigger, Token,
+};
 
 /// A classified resource flow-rate label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +268,43 @@ pub fn evaluate_trigger(label: &str) -> Result<TriggerKind, LabelError> {
     eval_trigger(&expr)
 }
 
+/// Evaluate a passive-register `formula` against values from `env`.
+///
+/// This is the frozen public entry point for register formulas. Supported forms
+/// are one or more `VAR OP INT` terms joined by standalone lowercase `and`,
+/// where `VAR` is a single lowercase ASCII letter and `OP` is `==`, `!=`, `>=`,
+/// `<=`, `>`, `<`, or the single-`=` alias for equality. Each variable is read
+/// from [`Environment::node_value`] using the letter as the node id, truncated
+/// toward zero to `i64`, then compared to the integer threshold.
+///
+/// The result is numeric boolean: `1.0` when every term is true, otherwise
+/// `0.0`. This entry point is deterministic and draws no [`Rng`].
+///
+/// # Examples
+///
+/// ```
+/// use sim_expression::{evaluate_formula, Environment};
+///
+/// struct Env;
+/// impl Environment for Env {
+///     fn node_value(&self, id: &str) -> Option<f64> {
+///         match id {
+///             "a" => Some(4.0),
+///             "b" => Some(0.0),
+///             _ => None,
+///         }
+///     }
+///     fn default_die(&self) -> Option<u32> { None }
+/// }
+///
+/// assert_eq!(evaluate_formula("a>3 and b==0", &Env), Ok(1.0));
+/// ```
+pub fn evaluate_formula(formula: &str, env: &impl Environment) -> Result<f64, LabelError> {
+    let tokens = tokenize_formula(formula)?;
+    let expr = parse_formula(&tokens)?;
+    eval_formula(&expr, env)
+}
+
 /// Parse a token slice into the flow-rate AST.
 ///
 /// An empty slice (absent/empty/whitespace-only label) yields the default rate.
@@ -346,12 +399,74 @@ fn parse_trigger(tokens: &[Token]) -> Result<Expr, LabelError> {
     }
 }
 
+/// Parse a token slice into the formula AST.
+///
+/// A formula is one `VAR OP INT` term followed by zero or more `and VAR OP INT`
+/// tails. Every other token shape is malformed in formula context.
+fn parse_formula(tokens: &[Token]) -> Result<Expr, LabelError> {
+    let mut terms = Vec::new();
+    let mut index = 0;
+
+    terms.push(parse_formula_term(
+        tokens
+            .get(index..index + 3)
+            .ok_or_else(|| LabelError::Parse("expected formula term".to_string()))?,
+    )?);
+    index += 3;
+
+    while index < tokens.len() {
+        if !matches!(tokens.get(index), Some(Token::And)) {
+            return Err(LabelError::Parse(
+                "expected 'and' between formula terms".to_string(),
+            ));
+        }
+        index += 1;
+
+        terms.push(parse_formula_term(
+            tokens.get(index..index + 3).ok_or_else(|| {
+                LabelError::Parse("expected formula term after 'and'".to_string())
+            })?,
+        )?);
+        index += 3;
+    }
+
+    Ok(Expr::Formula(terms))
+}
+
+fn parse_formula_term(tokens: &[Token]) -> Result<FormulaTerm, LabelError> {
+    let [Token::Variable(variable), op_token, Token::Integer(threshold)] = tokens else {
+        return Err(LabelError::Parse("expected formula term".to_string()));
+    };
+
+    let op = token_to_condition_op(op_token).ok_or_else(|| {
+        LabelError::Parse("expected comparison operator in formula term".to_string())
+    })?;
+
+    Ok(FormulaTerm {
+        variable: *variable,
+        op,
+        threshold: *threshold,
+    })
+}
+
+fn token_to_condition_op(token: &Token) -> Option<ConditionOp> {
+    match token {
+        Token::Equal => Some(ConditionOp::Equal),
+        Token::NotEqual => Some(ConditionOp::NotEqual),
+        Token::GreaterOrEqual => Some(ConditionOp::GreaterOrEqual),
+        Token::LessOrEqual => Some(ConditionOp::LessOrEqual),
+        Token::GreaterThan => Some(ConditionOp::GreaterThan),
+        Token::LessThan => Some(ConditionOp::LessThan),
+        _ => None,
+    }
+}
+
 /// Evaluate an AST node to its flow rate.
 fn eval(expr: &Expr, env: &impl Environment, rng: &mut impl Rng) -> Result<FlowRate, LabelError> {
-    match *expr {
-        Expr::FixedRate(n) => Ok(FlowRate::Fixed(n)),
+    match expr {
+        Expr::FixedRate(n) => Ok(FlowRate::Fixed(*n)),
         Expr::Dice { count, sides } => {
-            let faces = sides
+            let faces = (*sides)
                 .or_else(|| env.default_die())
                 .ok_or_else(|| LabelError::OutOfRange("no default die configured".to_string()))?;
             if faces == 0 {
@@ -361,7 +476,7 @@ fn eval(expr: &Expr, env: &impl Environment, rng: &mut impl Rng) -> Result<FlowR
             }
 
             let mut sum = 0_i64;
-            for _ in 0..count {
+            for _ in 0..*count {
                 let roll = roll(rng, faces) as i64;
                 sum = sum.saturating_add(roll);
             }
@@ -377,25 +492,32 @@ fn eval(expr: &Expr, env: &impl Environment, rng: &mut impl Rng) -> Result<FlowR
         Expr::Trigger { .. } => Err(LabelError::Parse(
             "trigger expression cannot be evaluated as a flow rate".to_string(),
         )),
+        Expr::Formula(_) => Err(LabelError::Parse(
+            "formula expression cannot be evaluated as a flow rate".to_string(),
+        )),
     }
 }
 
 /// Evaluate an AST node to its condition result.
 fn eval_condition(expr: &Expr, value: i64) -> Result<bool, LabelError> {
-    let Expr::Condition { op, threshold } = *expr else {
+    let Expr::Condition { op, threshold } = expr else {
         return Err(LabelError::Parse(
             "flow-rate expression cannot be evaluated as a condition".to_string(),
         ));
     };
 
-    Ok(match op {
+    Ok(compare_condition(*op, value, *threshold))
+}
+
+fn compare_condition(op: ConditionOp, value: i64, threshold: i64) -> bool {
+    match op {
         ConditionOp::Equal => value == threshold,
         ConditionOp::NotEqual => value != threshold,
         ConditionOp::GreaterOrEqual => value >= threshold,
         ConditionOp::LessOrEqual => value <= threshold,
         ConditionOp::GreaterThan => value > threshold,
         ConditionOp::LessThan => value < threshold,
-    })
+    }
 }
 
 /// Evaluate an AST node to its modifier result.
@@ -403,38 +525,60 @@ fn eval_modifier(expr: &Expr) -> Result<Modifier, LabelError> {
     let Expr::Modifier {
         numerator,
         denominator,
-    } = *expr
+    } = expr
     else {
         return Err(LabelError::Parse(
             "non-modifier expression cannot be evaluated as a modifier".to_string(),
         ));
     };
 
-    if denominator < 1 {
+    if *denominator < 1 {
         return Err(LabelError::OutOfRange(
             "modifier denominator must be at least 1".to_string(),
         ));
     }
 
     Ok(Modifier {
-        numerator,
-        denominator,
+        numerator: *numerator,
+        denominator: *denominator,
     })
 }
 
 /// Evaluate an AST node to its trigger result.
 fn eval_trigger(expr: &Expr) -> Result<TriggerKind, LabelError> {
-    let Expr::Trigger { reverse } = *expr else {
+    let Expr::Trigger { reverse } = expr else {
         return Err(LabelError::Parse(
             "non-trigger expression cannot be evaluated as a trigger".to_string(),
         ));
     };
 
-    Ok(if reverse {
+    Ok(if *reverse {
         TriggerKind::Reverse
     } else {
         TriggerKind::Forward
     })
+}
+
+/// Evaluate an AST node to its numeric boolean formula result.
+fn eval_formula(expr: &Expr, env: &impl Environment) -> Result<f64, LabelError> {
+    let Expr::Formula(terms) = expr else {
+        return Err(LabelError::Parse(
+            "non-formula expression cannot be evaluated as a formula".to_string(),
+        ));
+    };
+
+    for term in terms {
+        let id = term.variable.to_string();
+        let value = env
+            .node_value(&id)
+            .ok_or_else(|| LabelError::Parse(format!("unbound formula variable '{id}'")))?;
+        let coerced = value.trunc() as i64;
+        if !compare_condition(term.op, coerced, term.threshold) {
+            return Ok(0.0);
+        }
+    }
+
+    Ok(1.0)
 }
 
 fn roll(rng: &mut impl Rng, faces: u32) -> u64 {
@@ -1108,6 +1252,107 @@ mod tests {
             Err(LabelError::Parse(_))
         ));
         assert!(matches!(eval_modifier(&trigger), Err(LabelError::Parse(_))));
+        assert_eq!(rng.draws, 0);
+    }
+
+    struct FormulaEnv;
+    impl Environment for FormulaEnv {
+        fn node_value(&self, id: &str) -> Option<f64> {
+            match id {
+                "a" => Some(4.9),
+                "b" => Some(0.0),
+                _ => None,
+            }
+        }
+        fn default_die(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    #[test]
+    fn formula_parser_and_evaluator_use_formula_ast() {
+        let expr = parse_formula(&[
+            Token::Variable('a'),
+            Token::GreaterThan,
+            Token::Integer(3),
+            Token::And,
+            Token::Variable('b'),
+            Token::Equal,
+            Token::Integer(0),
+        ])
+        .expect("formula tokens parse");
+
+        assert_eq!(
+            expr,
+            Expr::Formula(vec![
+                FormulaTerm {
+                    variable: 'a',
+                    op: ConditionOp::GreaterThan,
+                    threshold: 3,
+                },
+                FormulaTerm {
+                    variable: 'b',
+                    op: ConditionOp::Equal,
+                    threshold: 0,
+                },
+            ])
+        );
+        assert_eq!(eval_formula(&expr, &FormulaEnv), Ok(1.0));
+    }
+
+    #[test]
+    fn formula_evaluation_returns_numeric_false_and_truncates() {
+        assert_eq!(evaluate_formula("a>4", &FormulaEnv), Ok(0.0));
+        assert_eq!(evaluate_formula("a==4", &FormulaEnv), Ok(1.0));
+    }
+
+    #[test]
+    fn formula_parser_and_evaluator_reject_wrong_shapes() {
+        assert!(matches!(parse_formula(&[]), Err(LabelError::Parse(_))));
+        assert!(matches!(
+            parse_formula(&[Token::Variable('a'), Token::GreaterThan]),
+            Err(LabelError::Parse(_))
+        ));
+        assert!(matches!(
+            parse_formula(&[
+                Token::Variable('a'),
+                Token::GreaterThan,
+                Token::Integer(3),
+                Token::Variable('b'),
+                Token::Equal,
+                Token::Integer(0),
+            ]),
+            Err(LabelError::Parse(_))
+        ));
+        assert!(matches!(
+            eval_formula(&Expr::FixedRate(1), &FormulaEnv),
+            Err(LabelError::Parse(_))
+        ));
+        assert!(matches!(
+            evaluate_formula("c==0", &FormulaEnv),
+            Err(LabelError::Parse(message)) if message.contains("'c'")
+        ));
+    }
+
+    #[test]
+    fn formula_ast_errors_if_evaluated_through_existing_paths() {
+        let formula = Expr::Formula(vec![FormulaTerm {
+            variable: 'a',
+            op: ConditionOp::GreaterThan,
+            threshold: 3,
+        }]);
+        let mut rng = CountingRng { draws: 0 };
+
+        assert!(matches!(
+            eval(&formula, &FormulaEnv, &mut rng),
+            Err(LabelError::Parse(_))
+        ));
+        assert!(matches!(
+            eval_condition(&formula, 0),
+            Err(LabelError::Parse(_))
+        ));
+        assert!(matches!(eval_modifier(&formula), Err(LabelError::Parse(_))));
+        assert!(matches!(eval_trigger(&formula), Err(LabelError::Parse(_))));
         assert_eq!(rng.draws, 0);
     }
 

@@ -2,9 +2,10 @@
 //!
 //! The label and expression engine for the node-based resource-economy
 //! simulation platform. It turns connection *labels* (small strings such as
-//! `"2"`, `"13"`, `">=4"`, `"+1/3"`, or `"*"`) into deterministic flow rates,
-//! activator condition results, parsed state-connection modifiers, or classified
-//! state-connection triggers that the simulation engine consumes.
+//! `"2"`, `"13"`, `">=4"`, `"+1/3"`, `"*"`, or `"a>3 and b==0"`) into
+//! deterministic flow rates, activator condition results, parsed
+//! state-connection modifiers, classified state-connection triggers, or numeric
+//! boolean register-formula results that the simulation engine consumes.
 //!
 //! ## Architecture
 //!
@@ -39,13 +40,16 @@
 //! fn evaluate_modifier(label: &str) -> Result<Modifier, LabelError>;
 //!
 //! fn evaluate_trigger(label: &str) -> Result<TriggerKind, LabelError>;
+//!
+//! fn evaluate_formula(formula: &str, env: &impl Environment) -> Result<f64, LabelError>;
 //! ```
 //!
 //! plus the [`FlowRate`], [`Modifier`], and [`TriggerKind`] return types,
 //! [`Environment`] and [`Rng`] traits, and the [`LabelError`] error type.
 //! Condition, modifier, and trigger evaluation are deterministic and do not take
 //! an environment or RNG; the engine supplies the caller-chosen integer value as
-//! `value` for conditions.
+//! `value` for conditions. Formula evaluation is deterministic, reads variable
+//! values from the supplied environment, and draws no RNG.
 //!
 //! ## Current label scope
 //!
@@ -80,25 +84,49 @@
 //! does not decide whether a trigger fires. Downstream `sim-engine` consumes the
 //! classification and owns trigger propagation semantics.
 //!
+//! The crate also implements passive-register formulas via [`evaluate_formula`]:
+//! one or more `VAR OP INT` terms joined by standalone lowercase `and`, for
+//! example `a>3 and b==0`. Variables are single lowercase ASCII letters bound by
+//! the engine to input origins. Each variable value is read from
+//! [`Environment::node_value`], truncated toward zero at the comparison point,
+//! and compared to the integer threshold. The result is numeric boolean:
+//! `1.0` for true and `0.0` for false.
+//!
 //! ```
-//! use sim_expression::{evaluate_modifier, evaluate_trigger, Modifier, TriggerKind};
+//! use sim_expression::{
+//!     evaluate_formula, evaluate_modifier, evaluate_trigger, Environment, Modifier, TriggerKind,
+//! };
+//!
+//! struct Env;
+//! impl Environment for Env {
+//!     fn node_value(&self, id: &str) -> Option<f64> {
+//!         match id {
+//!             "a" => Some(4.0),
+//!             "b" => Some(0.0),
+//!             _ => None,
+//!         }
+//!     }
+//!     fn default_die(&self) -> Option<u32> { None }
+//! }
 //!
 //! assert_eq!(
 //!     evaluate_modifier("+1/3"),
 //!     Ok(Modifier { numerator: 1, denominator: 3 })
 //! );
 //! assert_eq!(evaluate_trigger("*"), Ok(TriggerKind::Forward));
+//! assert_eq!(evaluate_formula("a>3 and b==0", &Env), Ok(1.0));
 //! ```
 //!
 //! Every other grammar form (intervals, multipliers, percentages, ranges,
-//! the function library, register formulas) and any WASM build are deferred to
-//! later milestones and are added one form at a time.
+//! the function library) and any WASM build are deferred to later milestones and
+//! are added one form at a time.
 //!
 //! Evaluation is deterministic given the injected [`Environment`] and [`Rng`]
 //! stream. Fixed-integer and `all` forms use neither input and consume no RNG
 //! draws. Dice forms draw from [`Rng`], and bare `D`/`yD` also reads
 //! [`Environment::default_die`]. Conditions are pure functions of `(label,
-//! value)`. Modifiers and triggers are pure parses of `label`.
+//! value)`. Modifiers and triggers are pure parses of `label`. Formulas are
+//! pure functions of `(formula, env)`.
 
 // --- Module declarations -------------------------------------------------
 //
@@ -122,7 +150,7 @@ pub mod rng;
 pub use env::Environment; // sim-expression-5qm
 pub use error::LabelError; // sim-expression-5b9
 pub use eval::{
-    evaluate_condition, evaluate_flow_rate, evaluate_modifier, evaluate_trigger, FlowRate,
-    Modifier, TriggerKind,
+    evaluate_condition, evaluate_flow_rate, evaluate_formula, evaluate_modifier, evaluate_trigger,
+    FlowRate, Modifier, TriggerKind,
 }; // sim-expression-d13 / sim-expression-hxq.3 / sim-expression-b8p.7 / sim-expression-6lh
 pub use rng::Rng; // sim-expression-5qm

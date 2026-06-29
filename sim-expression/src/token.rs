@@ -16,6 +16,11 @@
 //! comparison operators and non-negative integer thresholds only. It deliberately
 //! does not recognize flow-rate-only tokens such as dice or `all`.
 //!
+//! `tokenize_formula` is the register-formula tokenizer. It recognizes
+//! single-letter variables, comparison operators, non-negative integer
+//! thresholds, and the standalone lowercase keyword `and`. It deliberately does
+//! not recognize flow-rate, modifier, or trigger forms.
+//!
 //! `tokenize_modifier` is the state-connection modifier tokenizer. It recognizes
 //! exactly one signed integer or fractional modifier after trimming surrounding
 //! Unicode whitespace, and deliberately rejects flow-rate and condition forms.
@@ -76,6 +81,10 @@ pub(crate) enum Token {
     Star,
     /// Reverse trigger label, produced by `!` in trigger context.
     Bang,
+    /// A single-letter formula variable.
+    Variable(char),
+    /// Formula conjunction keyword, produced by standalone `and`.
+    And,
 }
 
 /// Tokenize a flow-rate label string into its [`Token`] sequence.
@@ -179,70 +188,80 @@ pub(crate) fn tokenize_condition(input: &str) -> Result<Vec<Token>, LabelError> 
         }
 
         if c.is_ascii_digit() {
-            // Consume the maximal run of ASCII digits.
+            tokens.push(Token::Integer(consume_i64_integer(&mut chars, input)?));
+            continue;
+        }
+
+        if let Some(token) = consume_comparison_operator(&mut chars)? {
+            tokens.push(token);
+            continue;
+        }
+
+        return Err(LabelError::Parse(format!(
+            "unexpected character {c:?} at byte {start}"
+        )));
+    }
+
+    Ok(tokens)
+}
+
+/// Tokenize a register formula label into its [`Token`] sequence.
+///
+/// Supported formula lexemes are single lowercase ASCII variables (`a` through
+/// `z`), comparison operators, non-negative integer thresholds, and the
+/// standalone lowercase keyword `and`. Whitespace (Unicode `White_Space`, not
+/// only ASCII) is skipped between tokens.
+pub(crate) fn tokenize_formula(input: &str) -> Result<Vec<Token>, LabelError> {
+    let mut tokens = Vec::new();
+    let mut chars = input.char_indices().peekable();
+
+    while let Some(&(start, c)) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+
+        if c.is_ascii_digit() {
+            tokens.push(Token::Integer(consume_i64_integer(&mut chars, input)?));
+            continue;
+        }
+
+        if c.is_ascii_lowercase() {
             let mut end = start + c.len_utf8();
             chars.next();
             while let Some(&(i, d)) = chars.peek() {
-                if d.is_ascii_digit() {
+                if d.is_ascii_lowercase() {
                     end = i + d.len_utf8();
                     chars.next();
                 } else {
                     break;
                 }
             }
-            let lexeme = &input[start..end];
-            let value = lexeme.parse::<i64>().map_err(|_| {
-                LabelError::OutOfRange(format!(
-                    "integer literal '{lexeme}' does not fit in the supported range"
-                ))
-            })?;
-            tokens.push(Token::Integer(value));
-            continue;
-        }
 
-        match c {
-            '=' => {
-                chars.next();
-                if chars.peek().is_some_and(|&(_, d)| d == '=') {
-                    chars.next();
+            let lexeme = &input[start..end];
+            match lexeme {
+                "and" => tokens.push(Token::And),
+                _ if lexeme.len() == 1 => {
+                    let variable = lexeme.chars().next().expect("single-byte variable");
+                    tokens.push(Token::Variable(variable));
                 }
-                tokens.push(Token::Equal);
-            }
-            '!' => {
-                chars.next();
-                if chars.peek().is_some_and(|&(_, d)| d == '=') {
-                    chars.next();
-                    tokens.push(Token::NotEqual);
-                } else {
+                _ => {
                     return Err(LabelError::Parse(format!(
-                        "expected '=' after '!' at byte {start}"
+                        "unexpected identifier {lexeme:?} at byte {start}"
                     )));
                 }
             }
-            '>' => {
-                chars.next();
-                if chars.peek().is_some_and(|&(_, d)| d == '=') {
-                    chars.next();
-                    tokens.push(Token::GreaterOrEqual);
-                } else {
-                    tokens.push(Token::GreaterThan);
-                }
-            }
-            '<' => {
-                chars.next();
-                if chars.peek().is_some_and(|&(_, d)| d == '=') {
-                    chars.next();
-                    tokens.push(Token::LessOrEqual);
-                } else {
-                    tokens.push(Token::LessThan);
-                }
-            }
-            _ => {
-                return Err(LabelError::Parse(format!(
-                    "unexpected character {c:?} at byte {start}"
-                )));
-            }
+            continue;
         }
+
+        if let Some(token) = consume_comparison_operator(&mut chars)? {
+            tokens.push(token);
+            continue;
+        }
+
+        return Err(LabelError::Parse(format!(
+            "unexpected character {c:?} at byte {start}"
+        )));
     }
 
     Ok(tokens)
@@ -337,6 +356,84 @@ fn consume_optional_u32(
     }
 
     parse_u32_magnitude(&input[start..end], context).map(Some)
+}
+
+fn consume_i64_integer(
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    input: &str,
+) -> Result<i64, LabelError> {
+    let Some(&(start, c)) = chars.peek() else {
+        return Err(LabelError::Parse("expected integer literal".to_string()));
+    };
+    debug_assert!(c.is_ascii_digit());
+
+    let mut end = start + c.len_utf8();
+    chars.next();
+    while let Some(&(i, d)) = chars.peek() {
+        if d.is_ascii_digit() {
+            end = i + d.len_utf8();
+            chars.next();
+        } else {
+            break;
+        }
+    }
+
+    let lexeme = &input[start..end];
+    lexeme.parse::<i64>().map_err(|_| {
+        LabelError::OutOfRange(format!(
+            "integer literal '{lexeme}' does not fit in the supported range"
+        ))
+    })
+}
+
+fn consume_comparison_operator(
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+) -> Result<Option<Token>, LabelError> {
+    let Some(&(start, c)) = chars.peek() else {
+        return Ok(None);
+    };
+
+    let token = match c {
+        '=' => {
+            chars.next();
+            if chars.peek().is_some_and(|&(_, d)| d == '=') {
+                chars.next();
+            }
+            Token::Equal
+        }
+        '!' => {
+            chars.next();
+            if chars.peek().is_some_and(|&(_, d)| d == '=') {
+                chars.next();
+                Token::NotEqual
+            } else {
+                return Err(LabelError::Parse(format!(
+                    "expected '=' after '!' at byte {start}"
+                )));
+            }
+        }
+        '>' => {
+            chars.next();
+            if chars.peek().is_some_and(|&(_, d)| d == '=') {
+                chars.next();
+                Token::GreaterOrEqual
+            } else {
+                Token::GreaterThan
+            }
+        }
+        '<' => {
+            chars.next();
+            if chars.peek().is_some_and(|&(_, d)| d == '=') {
+                chars.next();
+                Token::LessOrEqual
+            } else {
+                Token::LessThan
+            }
+        }
+        _ => return Ok(None),
+    };
+
+    Ok(Some(token))
 }
 
 fn parse_u32_magnitude(lexeme: &str, context: &str) -> Result<u32, LabelError> {
@@ -622,6 +719,46 @@ mod tests {
             Ok(vec![Token::LessThan, Token::Integer(3)])
         );
         assert_eq!(tokenize_condition("3"), Ok(vec![Token::Integer(3)]));
+    }
+
+    #[test]
+    fn tokenizes_formula_terms_and_conjunctions() {
+        assert_eq!(
+            tokenize_formula("a>3 and b==0"),
+            Ok(vec![
+                Token::Variable('a'),
+                Token::GreaterThan,
+                Token::Integer(3),
+                Token::And,
+                Token::Variable('b'),
+                Token::Equal,
+                Token::Integer(0),
+            ])
+        );
+        assert_eq!(
+            tokenize_formula("z = 10"),
+            Ok(vec![Token::Variable('z'), Token::Equal, Token::Integer(10)])
+        );
+    }
+
+    #[test]
+    fn formula_tokenizer_requires_standalone_and_and_single_letter_variables() {
+        for bad in ["a>3andb==0", "ab>3", "andb==0", "a>3 or b==0"] {
+            assert!(
+                matches!(tokenize_formula(bad), Err(LabelError::Parse(_))),
+                "expected formula Parse error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn formula_tokenizer_rejects_other_context_forms() {
+        for bad in ["D6", "all", "+1", "*", "!"] {
+            assert!(
+                matches!(tokenize_formula(bad), Err(LabelError::Parse(_))),
+                "expected formula Parse error for {bad:?}"
+            );
+        }
     }
 
     #[test]

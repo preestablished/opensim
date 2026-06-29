@@ -4,8 +4,9 @@
 //! and the [`eval`](crate::eval)uator. It is an internal implementation detail
 //! of the pipeline — the crate's public contract is the
 //! [`evaluate_flow_rate`](crate::eval) and
-//! [`evaluate_condition`](crate::eval), [`evaluate_modifier`](crate::eval), and
-//! [`evaluate_trigger`](crate::eval) entry points, not this tree — so the AST
+//! [`evaluate_condition`](crate::eval), [`evaluate_modifier`](crate::eval),
+//! [`evaluate_trigger`](crate::eval), and [`evaluate_formula`](crate::eval)
+//! entry points, not this tree — so the AST
 //! types are `pub(crate)` rather than part of the frozen public surface. The
 //! `ast` module itself stays `pub` only so the crate-level documentation can
 //! link to it alongside `token` and `eval`; it intentionally exposes no public
@@ -14,8 +15,9 @@
 //! # Additive growth
 //!
 //! The current AST has fixed, dice, and `all` flow-rate nodes, an
-//! activator-condition comparison node, a modifier node, and a trigger node.
-//! Later grammar forms (intervals, multipliers, percentages, ranges, function
+//! activator-condition comparison node, a modifier node, a trigger node, and a
+//! register-formula conjunction node. Later grammar forms (intervals,
+//! multipliers, percentages, ranges, function
 //! calls) are added as *new* `Expr` variants without changing the public
 //! evaluation API. No placeholder variants for those still-deferred forms exist
 //! now.
@@ -35,6 +37,17 @@ pub(crate) enum ConditionOp {
     GreaterThan,
     /// Less-than, produced by `<`.
     LessThan,
+}
+
+/// A single `VAR OP INT` comparison term in a register formula.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FormulaTerm {
+    /// The single-letter input variable, e.g. `a`.
+    pub variable: char,
+    /// The comparison operator.
+    pub op: ConditionOp,
+    /// The non-negative integer threshold.
+    pub threshold: i64,
 }
 
 /// A parsed label expression.
@@ -77,6 +90,8 @@ pub(crate) enum Expr {
     /// `reverse == false` is the forward `*` form. `reverse == true` is the
     /// reverse `!` form.
     Trigger { reverse: bool },
+    /// Register formula: one or more comparison terms joined by `and`.
+    Formula(Vec<FormulaTerm>),
 }
 
 #[cfg(test)]
@@ -111,6 +126,14 @@ mod tests {
             }
         );
         assert_ne!(Expr::FixedRate(13), Expr::Trigger { reverse: false });
+        assert_ne!(
+            Expr::FixedRate(13),
+            Expr::Formula(vec![FormulaTerm {
+                variable: 'a',
+                op: ConditionOp::GreaterThan,
+                threshold: 3,
+            }])
+        );
         // Debug is available (used in evaluator error context / test failures).
         assert_eq!(format!("{:?}", Expr::FixedRate(2)), "FixedRate(2)");
         assert_eq!(
@@ -188,5 +211,35 @@ mod tests {
         assert_ne!(trigger, Expr::Trigger { reverse: true });
         assert_ne!(trigger, Expr::All);
         assert_eq!(format!("{trigger:?}"), "Trigger { reverse: false }");
+    }
+
+    #[test]
+    fn formula_derives_behave() {
+        let formula = Expr::Formula(vec![
+            FormulaTerm {
+                variable: 'a',
+                op: ConditionOp::GreaterThan,
+                threshold: 3,
+            },
+            FormulaTerm {
+                variable: 'b',
+                op: ConditionOp::Equal,
+                threshold: 0,
+            },
+        ]);
+
+        assert_eq!(formula, formula.clone());
+        assert_ne!(
+            formula,
+            Expr::Formula(vec![FormulaTerm {
+                variable: 'a',
+                op: ConditionOp::GreaterThan,
+                threshold: 3,
+            }])
+        );
+        assert_eq!(
+            format!("{formula:?}"),
+            "Formula([FormulaTerm { variable: 'a', op: GreaterThan, threshold: 3 }, FormulaTerm { variable: 'b', op: Equal, threshold: 0 }])"
+        );
     }
 }
